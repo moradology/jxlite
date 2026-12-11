@@ -1,5 +1,6 @@
-//! Pure-Rust Modular JPEG-XL (`.jxl`, ISO/IEC 18181-1) tile & raster encoder.
+#![doc = include_str!("../README.md")]
 //!
+//! ## Encoding details
 //! Designed for both interactive 8-bit RGB/RGBA/Gray visual map tiles (lossless and
 //! drift-free near-lossless quantization, straight alpha with RGB cleared under `a == 0`
 //! and automatic opaque alpha omission) and bit-exact lossless scientific rasters
