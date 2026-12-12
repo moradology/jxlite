@@ -52,13 +52,26 @@ fn rgba8_lossless_roundtrip_opaque_and_transparent() {
 fn rgb8_and_gray_alpha8_roundtrip() {
     let rgb: Vec<u8> = (0..16 * 12 * 3).map(|i| ((i * 31) % 256) as u8).collect();
     let bytes = encode_jxl_rgb8(&rgb, 16, 12, None, true).unwrap();
-    let (dw, dh, ch, _) = decode_u8_planes(&bytes);
+    let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (16, 12, 3));
+
+    for (i, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
+        for c in 0..3 {
+            assert_eq!((planes[c][i] * 255.).round() as u8, pixel[c]);
+        }
+    }
 
     let ga: Vec<u8> = (0..11 * 9 * 2).map(|i| ((i * 17) % 256) as u8).collect();
     let bytes = encode_jxl_gray_alpha8(&ga, 11, 9, None, true).unwrap();
-    let (dw, dh, ch, _) = decode_u8_planes(&bytes);
+    let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (11, 9, 2));
+    for (i, &[gray, alpha]) in ga.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!((planes[1][i] * 255.).round() as u8, alpha);
+        assert_eq!(
+            (planes[0][i] * 255.).round() as u8,
+            if alpha == 0 { 0 } else { gray }
+        );
+    }
 }
 
 #[test]
@@ -77,8 +90,12 @@ fn empty_rgba8_and_planes_u16_f32_roundtrip() {
         JxlEncodeOptions::default(),
     )
     .unwrap();
-    let (dw, dh, ch, _) = decode_u8_planes(&bytes);
+    let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (16, 16, 1));
+
+    for (&got, &want) in planes[0].iter().zip(&u16_plane) {
+        assert_eq!((got * 65535.).round() as u16, want);
+    }
 
     let f32_plane: Vec<f32> = (0..16 * 16).map(|i| (i as f32) * 0.25 - 10.0).collect();
     let bytes = encode_jxl_planes(
