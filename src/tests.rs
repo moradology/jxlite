@@ -112,3 +112,102 @@ fn empty_rgba8_and_planes_u16_f32_roundtrip() {
         assert_eq!(got.to_bits(), exp.to_bits());
     }
 }
+
+#[test]
+fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_depths() {
+    const BARE_CODESTREAM_MAGIC: &[u8] = &[0xFF, 0x0A];
+    const LEVEL10_CONTAINER_MAGIC: &[u8] = &[
+        0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+    ];
+    const JXLL_LEVEL10_BOX: &[u8] = b"\x00\x00\x00\x09jxll\x0a";
+    let assert_level10 = |bytes: &[u8]| {
+        assert!(bytes.starts_with(LEVEL10_CONTAINER_MAGIC));
+        assert_eq!(&bytes[32..41], JXLL_LEVEL10_BOX);
+    };
+    let opts = JxlEncodeOptions::default();
+
+    // Uint8 uses modular_16bit_buffers = true -> bare Level 5 codestream.
+    let u8_plane: Vec<u8> = (0..16).map(|i| (i * 17) as u8).collect();
+    let u8_bytes =
+        encode_jxl_planes(JxlPlanes::U8(&[&u8_plane]), 4, 4, JxlBitDepth::Uint8, opts).unwrap();
+    assert!(u8_bytes.starts_with(BARE_CODESTREAM_MAGIC));
+    let (dw, dh, ch, planes) = decode_u8_planes(&u8_bytes);
+    assert_eq!((dw, dh, ch), (4, 4, 1));
+    for (&got, &want) in planes[0].iter().zip(&u8_plane) {
+        assert_eq!((got * 255.0).round() as u8, want);
+    }
+
+    // Uint12 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
+    let u12_plane: Vec<u16> = (0..16).map(|i| (i * 257) as u16).collect();
+    let u12_bytes = encode_jxl_planes(
+        JxlPlanes::U16(&[&u12_plane]),
+        4,
+        4,
+        JxlBitDepth::Uint12,
+        opts,
+    )
+    .unwrap();
+    assert_level10(&u12_bytes);
+    let (dw, dh, ch, planes) = decode_u8_planes(&u12_bytes);
+    assert_eq!((dw, dh, ch), (4, 4, 1));
+    for (&got, &want) in planes[0].iter().zip(&u12_plane) {
+        assert_eq!((got * 4095.0).round() as u16, want);
+    }
+
+    // Uint16 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
+    let u16_plane: Vec<u16> = (0..16).map(|i| (i * 4099) as u16).collect();
+    let u16_bytes = encode_jxl_planes(
+        JxlPlanes::U16(&[&u16_plane]),
+        4,
+        4,
+        JxlBitDepth::Uint16,
+        opts,
+    )
+    .unwrap();
+    assert_level10(&u16_bytes);
+    let (dw, dh, ch, planes) = decode_u8_planes(&u16_bytes);
+    assert_eq!((dw, dh, ch), (4, 4, 1));
+    for (&got, &want) in planes[0].iter().zip(&u16_plane) {
+        assert_eq!((got * 65535.0).round() as u16, want);
+    }
+
+    // Float16 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
+    let f16_bits: [u16; 16] = [
+        0x3C00, 0x3C00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800, 0x4880, 0x4900,
+        0x4980, 0x4A00, 0x4A80, 0x4B00, 0x4B80,
+    ];
+    let f16_expected: [f32; 16] = [
+        1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+    ];
+    let f16_bytes = encode_jxl_planes(
+        JxlPlanes::U16(&[&f16_bits]),
+        4,
+        4,
+        JxlBitDepth::Float16,
+        opts,
+    )
+    .unwrap();
+    assert_level10(&f16_bytes);
+    let (dw, dh, ch, planes) = decode_u8_planes(&f16_bytes);
+    assert_eq!((dw, dh, ch), (4, 4, 1));
+    for (&got, &want) in planes[0].iter().zip(&f16_expected) {
+        assert_eq!(got, want);
+    }
+
+    // Float32 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
+    let f32_plane: Vec<f32> = (0..16).map(|i| (i as f32) * 0.125 - 1.5).collect();
+    let f32_bytes = encode_jxl_planes(
+        JxlPlanes::F32(&[&f32_plane]),
+        4,
+        4,
+        JxlBitDepth::Float32,
+        opts,
+    )
+    .unwrap();
+    assert_level10(&f32_bytes);
+    let (dw, dh, ch, planes) = decode_u8_planes(&f32_bytes);
+    assert_eq!((dw, dh, ch), (4, 4, 1));
+    for (&got, &want) in planes[0].iter().zip(&f32_plane) {
+        assert_eq!(got.to_bits(), want.to_bits());
+    }
+}
