@@ -74,6 +74,10 @@ impl LsbBitWriter {
             }
         }
         // Unreachable for valid spec ranges; saturate to selector 3.
+        debug_assert!(
+            false,
+            "value {val} out of range for JPEG XL U32 distribution {specs:?}"
+        );
         let (offset, nbits) = specs[3];
         self.write_bits(3, 2);
         self.write_bits(val.saturating_sub(offset), nbits);
@@ -96,9 +100,28 @@ impl LsbBitWriter {
     }
 }
 
+/// Maximum byte length representable by a JPEG XL TOC section entry:
+/// `U32(0..10, 1024..14, 17408..22, 4_211_712..30) -> 4_211_712 + (2^30 - 1) = 1_077_953_535`.
+pub(super) const MAX_TOC_SECTION_SIZE: usize = 4_211_712 + ((1 << 30) - 1);
+
 #[inline]
-pub(super) fn write_toc_size(bw: &mut LsbBitWriter, size: u32) {
-    bw.write_u32(size, [(0, 10), (1024, 14), (17408, 22), (4_211_712, 30)]);
+pub(super) fn check_toc_section_size(size: usize) -> Result<(), crate::Error> {
+    if size > MAX_TOC_SECTION_SIZE {
+        return Err(crate::Error::Unsupported(format!(
+            "encoded JPEG XL section size {size} exceeds TOC maximum ({MAX_TOC_SECTION_SIZE} bytes)"
+        )));
+    }
+    Ok(())
+}
+
+#[inline]
+pub(super) fn write_toc_size(bw: &mut LsbBitWriter, size: usize) -> Result<(), crate::Error> {
+    check_toc_section_size(size)?;
+    bw.write_u32(
+        size as u32,
+        [(0, 10), (1024, 14), (17408, 22), (4_211_712, 30)],
+    );
+    Ok(())
 }
 
 #[inline]
@@ -112,5 +135,55 @@ pub(super) const fn add_log2_ceil(x: u32) -> u32 {
         32
     } else {
         (x + 1).next_power_of_two().trailing_zeros()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode_toc_size(bytes: &[u8]) -> u32 {
+        let mut word = 0u64;
+        for (i, &b) in bytes.iter().take(8).enumerate() {
+            word |= u64::from(b) << (i * 8);
+        }
+        let sel = (word & 0b11) as usize;
+        let (offset, nbits) = [(0u32, 10u32), (1024, 14), (17408, 22), (4_211_712, 30)][sel];
+        let mask = (1u64 << nbits) - 1;
+        offset + (((word >> 2) & mask) as u32)
+    }
+
+    #[test]
+    fn write_toc_size_encodes_all_selector_boundaries_and_rejects_overflow() {
+        assert_eq!(MAX_TOC_SECTION_SIZE, 1_077_953_535);
+
+        for &size in &[
+            0usize,
+            1023,
+            1024,
+            17_407,
+            17_408,
+            4_211_711,
+            4_211_712,
+            MAX_TOC_SECTION_SIZE,
+        ] {
+            let mut bw = LsbBitWriter::with_capacity(8);
+            write_toc_size(&mut bw, size).expect("in-range TOC section size should succeed");
+            let bytes = bw.finish();
+            assert_eq!(decode_toc_size(&bytes) as usize, size, "size={size}");
+        }
+
+        for &oversized in &[MAX_TOC_SECTION_SIZE + 1, usize::MAX] {
+            let mut bw = LsbBitWriter::with_capacity(8);
+            let err = write_toc_size(&mut bw, oversized).unwrap_err();
+            assert!(
+                matches!(err, crate::Error::Unsupported(_)),
+                "expected Error::Unsupported for size={oversized}, got {err:?}"
+            );
+            assert!(
+                bw.finish().is_empty(),
+                "rejected write_toc_size must not emit partial bits"
+            );
+        }
     }
 }

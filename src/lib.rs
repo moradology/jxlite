@@ -276,7 +276,7 @@ pub fn encode_jxl_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error>
 
         bw.write_bool(false); // permutated_toc = false
         bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, section_bytes.len() as u32);
+        write_toc_size(&mut bw, section_bytes.len())?;
         bw.zero_pad_to_byte();
         bw.append_aligned_bytes(&section_bytes);
     } else {
@@ -300,13 +300,13 @@ pub fn encode_jxl_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error>
 
         bw.write_bool(false); // permutated_toc = false
         bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, lf_global_bytes.len() as u32);
+        write_toc_size(&mut bw, lf_global_bytes.len())?;
         for _ in 0..num_lf_groups {
-            write_toc_size(&mut bw, 0);
+            write_toc_size(&mut bw, 0)?;
         }
-        write_toc_size(&mut bw, 0); // HfGlobal
+        write_toc_size(&mut bw, 0)?; // HfGlobal
         for _ in 0..num_groups {
-            write_toc_size(&mut bw, zero_grp_bytes.len() as u32);
+            write_toc_size(&mut bw, zero_grp_bytes.len())?;
         }
         bw.zero_pad_to_byte();
 
@@ -596,7 +596,7 @@ fn encode_jxl_planar_i32(
         // Single-entry TOC: permutated_toc = false
         bw.write_bool(false);
         bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, section_bytes.len() as u32);
+        write_toc_size(&mut bw, section_bytes.len())?;
         bw.zero_pad_to_byte();
         bw.append_aligned_bytes(&section_bytes);
     } else {
@@ -644,20 +644,22 @@ fn encode_jxl_planar_i32(
                     options.has_alpha,
                     q_step,
                 );
-                pass_sections.push(grp_bw.finish());
+                let sec = grp_bw.finish();
+                check_toc_section_size(sec.len())?;
+                pass_sections.push(sec);
             }
         }
 
         // Multi-entry TOC: [LfGlobal, LfGroup * num_lf_groups, HfGlobal, PassGroup * num_groups]
         bw.write_bool(false); // permutated_toc = false
         bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, lf_global_bytes.len() as u32);
+        write_toc_size(&mut bw, lf_global_bytes.len())?;
         for _ in 0..num_lf_groups {
-            write_toc_size(&mut bw, 0);
+            write_toc_size(&mut bw, 0)?;
         }
-        write_toc_size(&mut bw, 0); // HfGlobal (empty for Modular)
+        write_toc_size(&mut bw, 0)?; // HfGlobal (empty for Modular)
         for sec in &pass_sections {
-            write_toc_size(&mut bw, sec.len() as u32);
+            write_toc_size(&mut bw, sec.len())?;
         }
         bw.zero_pad_to_byte();
 
