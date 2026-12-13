@@ -38,11 +38,7 @@ fn main() {
                             w,
                             h,
                             Depth::Uint8,
-                            Options {
-                                quality,
-                                lossless,
-                                has_alpha: false,
-                            },
+                            Options::visual(quality, lossless),
                         ),
                         2 => encode_jxl_gray_alpha8(&src, w, h, quality, lossless),
                         3 => encode_jxl_rgb8(&src, w, h, quality, lossless),

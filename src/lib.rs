@@ -110,6 +110,55 @@ impl JxlBitDepth {
     }
 }
 
+/// How [`encode_jxl_planes`] interprets trailing alpha channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlphaMode {
+    /// No alpha semantics: extra channels are generic scientific/extra bands.
+    ///
+    /// - 1 channel: Grayscale
+    /// - 2 channels: Grayscale + 1 generic extra channel
+    /// - 3+ channels: RGB + `(N - 3)` generic extra channels
+    #[default]
+    None,
+    /// Infer standard visual channel layouts from the plane count:
+    ///
+    /// - 1 channel: Grayscale
+    /// - 2 channels: Grayscale + straight Alpha
+    /// - 3 channels: RGB
+    /// - 4 channels: RGBA (straight Alpha)
+    /// - 5+ channels: RGB + `(N - 3)` generic extra channels (use [`Self::Trailing`] when the
+    ///   last channel of a 5+-band image is alpha/mask)
+    Auto,
+    /// Treat the last channel (`channel == num_channels - 1`) as an unassociated straight-alpha
+    /// channel (`ExtraChannelType::Alpha { alpha_associated: false }`). Requires at least 2
+    /// channels.
+    ///
+    /// - 2 channels: Grayscale + straight Alpha
+    /// - 3 channels: Grayscale + 1 generic extra channel + straight Alpha
+    /// - 4+ channels: RGB + `(N - 4)` generic extra channels + straight Alpha
+    Trailing,
+}
+
+impl AlphaMode {
+    /// Resolve `(is_gray, has_alpha)` for a `num_channels`-plane image.
+    pub(crate) fn resolve(self, num_channels: usize) -> Result<(bool, bool), Error> {
+        let has_alpha = match self {
+            Self::None => false,
+            Self::Auto => matches!(num_channels, 2 | 4),
+            Self::Trailing => {
+                if num_channels < 2 {
+                    return Err(Error::InvalidInput(
+                        "JPEG-XL trailing alpha requires at least 2 channels".into(),
+                    ));
+                }
+                true
+            }
+        };
+        let is_gray = num_channels <= 2 || (has_alpha && num_channels == 3);
+        Ok((is_gray, has_alpha))
+    }
+}
+
 /// Options controlling Modular JPEG-XL encoding.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JxlEncodeOptions {
@@ -117,10 +166,8 @@ pub struct JxlEncodeOptions {
     pub quality: Option<f32>,
     /// Bit-exact lossless mode (`true` forces `q_step = 1`).
     pub lossless: bool,
-    /// Whether the last extra channel (`channel == num_channels - 1`, e.g. `channel 1` for 2-ch
-    /// `LA`, `channel 3` for 4-ch `RGBA`, or trailing mask on `N+1`-band scientific rasters) is an
-    /// unassociated straight-alpha channel (`ExtraChannelType::Alpha { alpha_associated: false }`).
-    pub has_alpha: bool,
+    /// How [`encode_jxl_planes`] interprets trailing alpha channels.
+    pub alpha: AlphaMode,
 }
 
 impl Default for JxlEncodeOptions {
@@ -136,18 +183,25 @@ impl JxlEncodeOptions {
         Self {
             quality: None,
             lossless: true,
-            has_alpha: false,
+            alpha: AlphaMode::None,
         }
     }
 
-    /// Visual 8-bit configuration (straight alpha enabled when 2 or 4 channels are passed).
+    /// Visual 8-bit configuration (infers Gray/GrayAlpha/RGB/RGBA from 1–4 channel counts).
     #[inline]
     pub const fn visual(quality: Option<f32>, lossless: bool) -> Self {
         Self {
             quality,
             lossless,
-            has_alpha: true,
+            alpha: AlphaMode::Auto,
         }
+    }
+
+    /// Override how trailing alpha channels are interpreted.
+    #[inline]
+    pub const fn with_alpha(mut self, alpha: AlphaMode) -> Self {
+        self.alpha = alpha;
+        self
     }
 
     /// Near-lossless quantization step (`1` = bit-exact lossless).
@@ -219,11 +273,7 @@ pub fn encode_jxl_rgba8(
             width,
             height,
             JxlBitDepth::Uint8,
-            JxlEncodeOptions {
-                quality,
-                lossless,
-                has_alpha: false,
-            },
+            JxlEncodeOptions::visual(quality, lossless),
         )
     } else {
         let mut a = Vec::with_capacity(npix);
@@ -356,11 +406,7 @@ pub fn encode_jxl_rgb8(
         width,
         height,
         JxlBitDepth::Uint8,
-        JxlEncodeOptions {
-            quality,
-            lossless,
-            has_alpha: false,
-        },
+        JxlEncodeOptions::visual(quality, lossless),
     )
 }
 
@@ -395,11 +441,7 @@ pub fn encode_jxl_gray_alpha8(
             width,
             height,
             JxlBitDepth::Uint8,
-            JxlEncodeOptions {
-                quality,
-                lossless,
-                has_alpha: false,
-            },
+            JxlEncodeOptions::visual(quality, lossless),
         )
     } else {
         let mut a_plane = Vec::with_capacity(npix);
@@ -544,12 +586,7 @@ fn encode_jxl_planar_i32(
     }
 
     let num_channels = channels.len();
-    if options.has_alpha && num_channels < 2 {
-        return Err(Error::InvalidInput(
-            "JPEG-XL has_alpha requires at least 2 channels".into(),
-        ));
-    }
-    let is_gray = num_channels <= 2 || (options.has_alpha && num_channels == 3);
+    let (is_gray, has_alpha) = options.alpha.resolve(num_channels)?;
     let color_channels = if is_gray { 1usize } else { 3usize };
     let num_extra = num_channels - color_channels;
     let q_step = options.quant_step(bit_depth);
@@ -567,7 +604,7 @@ fn encode_jxl_planar_i32(
         modular_16bit_buffers,
         is_gray,
         num_extra,
-        options.has_alpha,
+        has_alpha,
     );
 
     // Frame begins at a byte boundary.
@@ -588,7 +625,7 @@ fn encode_jxl_planar_i32(
             height,
             bit_depth,
             color_channels,
-            options.has_alpha,
+            has_alpha,
             q_step,
         );
         let section_bytes = lf_bw.finish();
@@ -641,7 +678,7 @@ fn encode_jxl_planar_i32(
                     gh,
                     bit_depth,
                     color_channels,
-                    options.has_alpha,
+                    has_alpha,
                     q_step,
                 );
                 pass_sections.push(grp_bw.finish());

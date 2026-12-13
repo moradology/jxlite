@@ -211,3 +211,274 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
         assert_eq!(got.to_bits(), want.to_bits());
     }
 }
+
+fn decode_metadata_and_u8_planes(
+    codestream: &[u8],
+) -> (bool, Vec<jxl_oxide::ExtraChannelType>, Vec<Vec<u8>>) {
+    let img = jxl_oxide::JxlImage::builder()
+        .read(codestream)
+        .expect("jxl-oxide must parse jxlite codestream");
+    let meta = &img.image_header().metadata;
+    let is_gray = meta.grayscale();
+    let ec_types: Vec<_> = meta.ec_info.iter().map(|ec| ec.ty).collect();
+    let (_, _, _, planes_f32) = decode_u8_planes(codestream);
+    let planes_u8 = planes_f32
+        .into_iter()
+        .map(|p| p.into_iter().map(|v| (v * 255.0).round() as u8).collect())
+        .collect();
+    (is_gray, ec_types, planes_u8)
+}
+
+#[test]
+fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
+    use jxl_oxide::ExtraChannelType;
+
+    let (w, h) = (9u32, 7u32);
+    let n = (w * h) as usize;
+    let r: Vec<u8> = (0..n).map(|i| ((i * 11 + 40) % 256) as u8).collect();
+    let g: Vec<u8> = (0..n).map(|i| ((i * 19 + 80) % 256) as u8).collect();
+    // Include zeros in the 3rd plane so near-lossless 3-channel RGB proves B is not treated as alpha.
+    let b: Vec<u8> = (0..n)
+        .map(|i| {
+            if i % 4 == 0 {
+                0
+            } else {
+                ((i * 23 + 17) % 256) as u8
+            }
+        })
+        .collect();
+    let a: Vec<u8> = (0..n).map(|i| if i % 5 == 0 { 0 } else { 200 }).collect();
+
+    // 1-channel visual -> Grayscale, 0 extra channels.
+    let bytes = encode_jxl_planes(
+        JxlPlanes::U8(&[&r]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::visual(None, true),
+    )
+    .unwrap();
+    let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
+    assert!(is_gray);
+    assert!(ec_types.is_empty());
+    assert_eq!(planes, vec![r.clone()]);
+
+    // 2-channel visual -> Grayscale + straight Alpha.
+    let bytes = encode_jxl_planes(
+        JxlPlanes::U8(&[&r, &a]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::visual(None, true),
+    )
+    .unwrap();
+    let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
+    assert!(is_gray);
+    assert_eq!(
+        ec_types,
+        vec![ExtraChannelType::Alpha {
+            alpha_associated: false
+        }]
+    );
+    assert_eq!(planes, vec![r.clone(), a.clone()]);
+
+    // 3-channel visual (lossless) -> RGB, 0 extra channels (not Gray + Extra + Alpha).
+    let bytes = encode_jxl_planes(
+        JxlPlanes::U8(&[&r, &g, &b]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::visual(None, true),
+    )
+    .unwrap();
+    let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
+    assert!(!is_gray);
+    assert!(ec_types.is_empty());
+    assert_eq!(planes, vec![r.clone(), g.clone(), b.clone()]);
+
+    // 3-channel visual (near-lossless) -> RGB, 0 extra channels, and B == 0 does not zero R.
+    let bytes = encode_jxl_planes(
+        JxlPlanes::U8(&[&r, &g, &b]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::visual(Some(85.0), false),
+    )
+    .unwrap();
+    let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
+    assert!(!is_gray);
+    assert!(ec_types.is_empty());
+    for i in 0..n {
+        if b[i] == 0 {
+            assert!(
+                planes[0][i].abs_diff(r[i]) <= 4,
+                "pixel {i}: B == 0 must not zero R (want {}, got {})",
+                r[i],
+                planes[0][i]
+            );
+        }
+    }
+
+    // 4-channel visual -> RGB + straight Alpha.
+    let bytes = encode_jxl_planes(
+        JxlPlanes::U8(&[&r, &g, &b, &a]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::visual(None, true),
+    )
+    .unwrap();
+    let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
+    assert!(!is_gray);
+    assert_eq!(
+        ec_types,
+        vec![ExtraChannelType::Alpha {
+            alpha_associated: false
+        }]
+    );
+    assert_eq!(planes, vec![r, g, b, a]);
+}
+
+#[test]
+fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
+    use jxl_oxide::ExtraChannelType;
+
+    let (w, h) = (4u32, 4u32);
+    let p: Vec<u8> = (0..16).map(|i| (i * 15) as u8).collect();
+
+    // AlphaMode::None on 2 and 4 channels emits generic extra channels, not Alpha.
+    let bytes2 = encode_jxl_planes(
+        JxlPlanes::U8(&[&p, &p]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::lossless(),
+    )
+    .unwrap();
+    let (is_gray2, ec2, _) = decode_metadata_and_u8_planes(&bytes2);
+    assert!(is_gray2);
+    assert_eq!(ec2, vec![ExtraChannelType::Optional]);
+
+    let bytes4 = encode_jxl_planes(
+        JxlPlanes::U8(&[&p, &p, &p, &p]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::lossless(),
+    )
+    .unwrap();
+    let (is_gray4, ec4, _) = decode_metadata_and_u8_planes(&bytes4);
+    assert!(!is_gray4);
+    assert_eq!(ec4, vec![ExtraChannelType::Optional]);
+
+    // AlphaMode::Trailing on 3 channels -> Gray + 1 generic extra + 1 straight Alpha.
+    let bytes3_trailing = encode_jxl_planes(
+        JxlPlanes::U8(&[&p, &p, &p]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+    )
+    .unwrap();
+    let (is_gray3, ec3, _) = decode_metadata_and_u8_planes(&bytes3_trailing);
+    assert!(is_gray3);
+    assert_eq!(
+        ec3,
+        vec![
+            ExtraChannelType::Optional,
+            ExtraChannelType::Alpha {
+                alpha_associated: false
+            }
+        ]
+    );
+
+    // AlphaMode::Auto on 5 channels -> RGB + 2 generic extra channels (no surprise alpha).
+    let bytes5_auto = encode_jxl_planes(
+        JxlPlanes::U8(&[&p, &p, &p, &p, &p]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::visual(None, true),
+    )
+    .unwrap();
+    let (is_gray5a, ec5a, _) = decode_metadata_and_u8_planes(&bytes5_auto);
+    assert!(!is_gray5a);
+    assert_eq!(
+        ec5a,
+        vec![ExtraChannelType::Optional, ExtraChannelType::Optional]
+    );
+
+    // AlphaMode::Trailing on 5 channels -> RGB + 1 generic extra + 1 straight Alpha.
+    let bytes5_trailing = encode_jxl_planes(
+        JxlPlanes::U8(&[&p, &p, &p, &p, &p]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+    )
+    .unwrap();
+    let (is_gray5t, ec5t, _) = decode_metadata_and_u8_planes(&bytes5_trailing);
+    assert!(!is_gray5t);
+    assert_eq!(
+        ec5t,
+        vec![
+            ExtraChannelType::Optional,
+            ExtraChannelType::Alpha {
+                alpha_associated: false
+            }
+        ]
+    );
+
+    // AlphaMode::Trailing on 1 channel is rejected.
+    let err = encode_jxl_planes(
+        JxlPlanes::U8(&[&p]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::InvalidInput(_)));
+
+    // Near-lossless 5-plane Trailing: generic extra channel + trailing alpha stay bit-exact.
+    let extra: Vec<u8> = (0..16).map(|i| (i * 13 + 5) as u8).collect();
+    let alpha: Vec<u8> = (0..16).map(|i| if i % 3 == 0 { 0 } else { 255 }).collect();
+    let bytes5_nl = encode_jxl_planes(
+        JxlPlanes::U8(&[&p, &p, &p, &extra, &alpha]),
+        w,
+        h,
+        JxlBitDepth::Uint8,
+        JxlEncodeOptions::visual(Some(80.0), false).with_alpha(AlphaMode::Trailing),
+    )
+    .unwrap();
+    let (is_gray5nl, ec5nl, planes5nl) = decode_metadata_and_u8_planes(&bytes5_nl);
+    assert!(!is_gray5nl);
+    assert_eq!(
+        ec5nl,
+        vec![
+            ExtraChannelType::Optional,
+            ExtraChannelType::Alpha {
+                alpha_associated: false
+            }
+        ]
+    );
+    assert_eq!(planes5nl[3], extra);
+    assert_eq!(planes5nl[4], alpha);
+
+    // Exhaustive AlphaMode::resolve table across all 1..=259 supported channel counts.
+    for ch in 1..=259 {
+        assert_eq!(AlphaMode::None.resolve(ch).unwrap(), (ch <= 2, false));
+        assert_eq!(
+            AlphaMode::Auto.resolve(ch).unwrap(),
+            (ch <= 2, matches!(ch, 2 | 4))
+        );
+        if ch == 1 {
+            assert!(matches!(
+                AlphaMode::Trailing.resolve(ch),
+                Err(Error::InvalidInput(_))
+            ));
+        } else {
+            assert_eq!(AlphaMode::Trailing.resolve(ch).unwrap(), (ch <= 3, true));
+        }
+    }
+}
