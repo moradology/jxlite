@@ -6,13 +6,13 @@ use super::*;
 pub(super) const fn requires_level10_container(
     width: u32,
     height: u32,
-    bit_depth: JxlBitDepth,
+    modular_16bit_buffers: bool,
     num_extra: usize,
 ) -> bool {
     const LEVEL5_MAX_DIM: u32 = 1 << 18; // 262_144
     const LEVEL5_MAX_PIXELS: u64 = 1u64 << 28; // 268_435_456
     const LEVEL5_MAX_EXTRA_CHANNELS: usize = 4;
-    matches!(bit_depth, JxlBitDepth::Float32)
+    !modular_16bit_buffers
         || width > LEVEL5_MAX_DIM
         || height > LEVEL5_MAX_DIM
         || (width as u64) * (height as u64) > LEVEL5_MAX_PIXELS

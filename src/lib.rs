@@ -317,7 +317,7 @@ pub fn encode_jxl_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error>
     }
 
     let codestream = bw.finish();
-    if requires_level10_container(width, height, bit_depth, num_extra) {
+    if requires_level10_container(width, height, true, num_extra) {
         Ok(wrap_jxl_level10_container(codestream))
     } else {
         Ok(codestream)
@@ -668,7 +668,7 @@ fn encode_jxl_planar_i32(
     }
 
     let codestream = bw.finish();
-    if requires_level10_container(width, height, bit_depth, num_extra) {
+    if requires_level10_container(width, height, modular_16bit_buffers, num_extra) {
         Ok(wrap_jxl_level10_container(codestream))
     } else {
         Ok(codestream)
