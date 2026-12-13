@@ -482,3 +482,91 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         }
     }
 }
+
+#[test]
+fn planar_transparent_pixel_color_preserved_across_qualities() {
+    let (w, h) = (8u32, 8u32);
+    let n = (w * h) as usize;
+    // Varying gradient with transparent pixels so both YCoCg-R and per-channel Gradient paths run.
+    let r: Vec<u8> = (0..n).map(|i| ((i * 3 + 50) % 256) as u8).collect();
+    let g: Vec<u8> = (0..n).map(|i| ((i * 3 + 55) % 256) as u8).collect();
+    let b: Vec<u8> = (0..n).map(|i| ((i * 3 + 60) % 256) as u8).collect();
+    let a: Vec<u8> = (0..n).map(|i| if i % 4 == 0 { 0 } else { 220 }).collect();
+
+    let modes = [
+        JxlEncodeOptions::visual(None, true),
+        JxlEncodeOptions::visual(Some(100.0), false),
+        JxlEncodeOptions::visual(Some(85.0), false),
+        JxlEncodeOptions::visual(Some(50.0), false),
+    ];
+
+    // 4-channel planar RGBA: hidden RGB where a == 0 is preserved bit-exact at every quality.
+    for opts in modes {
+        let bytes = encode_jxl_planes(
+            JxlPlanes::U8(&[&r, &g, &b, &a]),
+            w,
+            h,
+            JxlBitDepth::Uint8,
+            opts,
+        )
+        .unwrap();
+        let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
+        for i in 0..n {
+            assert_eq!(planes[3][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(
+                    [planes[0][i], planes[1][i], planes[2][i]],
+                    [r[i], g[i], b[i]],
+                    "planar RGBA transparent pixel {i} changed under {opts:?}"
+                );
+            }
+        }
+    }
+
+    // 2-channel planar LA: hidden luma where a == 0 is preserved bit-exact at every quality.
+    for opts in modes {
+        let bytes = encode_jxl_planes(JxlPlanes::U8(&[&r, &a]), w, h, JxlBitDepth::Uint8, opts)
+            .unwrap();
+        let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
+        for i in 0..n {
+            assert_eq!(planes[1][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(
+                    planes[0][i], r[i],
+                    "planar LA transparent pixel {i} changed under {opts:?}"
+                );
+            }
+        }
+    }
+
+    // Interleaved encode_jxl_rgba8 / encode_jxl_gray_alpha8 still zero hidden color under a == 0
+    // at both lossless and near-lossless qualities.
+    let mut rgba = Vec::with_capacity(n * 4);
+    let mut ga = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        rgba.extend_from_slice(&[r[i], g[i], b[i], a[i]]);
+        ga.extend_from_slice(&[r[i], a[i]]);
+    }
+    for (q, lossless) in [(None, true), (Some(85.0), false)] {
+        let bytes_rgba = encode_jxl_rgba8(&rgba, w, h, q, lossless).unwrap();
+        let (_, _, planes_rgba) = decode_metadata_and_u8_planes(&bytes_rgba);
+        for i in 0..n {
+            assert_eq!(planes_rgba[3][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(
+                    [planes_rgba[0][i], planes_rgba[1][i], planes_rgba[2][i]],
+                    [0, 0, 0]
+                );
+            }
+        }
+
+        let bytes_ga = encode_jxl_gray_alpha8(&ga, w, h, q, lossless).unwrap();
+        let (_, _, planes_ga) = decode_metadata_and_u8_planes(&bytes_ga);
+        for i in 0..n {
+            assert_eq!(planes_ga[1][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(planes_ga[0][i], 0);
+            }
+        }
+    }
+}

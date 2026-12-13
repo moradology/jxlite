@@ -28,7 +28,6 @@ fn decode_planes(codestream: &[u8]) -> (u32, u32, usize, Vec<Vec<f32>>) {
 /// Regression oracle for #13: `encode_jxl_planes` transparent-pixel color handling must not
 /// silently flip between preserving hidden RGB (`lossless: true`) and zeroing it (`quality: 85.0`).
 #[test]
-#[ignore = "tracks #13: planar transparent-pixel color handling silently changes with quality"]
 fn planar_transparent_pixel_color_consistent_across_quality_13() {
     let r = [123u8; 16];
     let g = [45u8; 16];
