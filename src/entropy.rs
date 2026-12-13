@@ -193,6 +193,70 @@ pub(super) struct EncodedToken {
     pub(super) extra_bits: u8,
 }
 
+/// Estimate total entropy + extra-bits + histogram header cost (in Q8 fixed-point bits)
+/// from per-cluster symbol counts and extra-bit totals.
+fn estimate_histograms_cost_q8(counts: &[[u32; 256]], extra_bits: &[u64]) -> u64 {
+    let mut total_cost_q8 = 0u64;
+    for (cluster_counts, &eb) in counts.iter().zip(extra_bits) {
+        let mut total = 0u32;
+        let mut active = 0u64;
+        for &c in cluster_counts {
+            if c > 0 {
+                total += c;
+                active += 1;
+            }
+        }
+        if total == 0 {
+            continue;
+        }
+        let sym_bits_q8 = if active <= 1 {
+            0u64
+        } else {
+            let total_log2_q8 = log2_fixed_q8(total);
+            let mut bits_q8 = 0u64;
+            for &c in cluster_counts {
+                if c > 0 {
+                    let len_q8 = total_log2_q8.saturating_sub(log2_fixed_q8(c)).max(2);
+                    bits_q8 += u64::from(c) * len_q8;
+                }
+            }
+            bits_q8
+        };
+        let header_q8 = if active <= 1 {
+            1u64 << 8
+        } else {
+            active * (11 << 7)
+        };
+        total_cost_q8 += sym_bits_q8 + (eb << 8) + header_q8;
+    }
+    total_cost_q8
+}
+
+/// Select per-cluster `IntegerConfig`s for a no-LZ77 stream using a bounded strided sample.
+fn select_no_lz77_configs(seq: &[(u8, u32)], num_data_clusters: usize) -> Vec<IntegerConfig> {
+    let stride = (seq.len() / 8192).max(1);
+    let mut sampled_vals: Vec<Vec<u32>> = vec![Vec::with_capacity(2048); num_data_clusters];
+    for &(c, v) in seq.iter().step_by(stride) {
+        let bucket = &mut sampled_vals[c as usize];
+        if bucket.len() < 4096 {
+            bucket.push(v);
+        }
+    }
+    // Ensure any small/rare cluster skipped by `stride` still has exact samples.
+    if stride > 1 && sampled_vals.iter().any(Vec::is_empty) {
+        for &(c, v) in seq {
+            let bucket = &mut sampled_vals[c as usize];
+            if bucket.len() < 256 {
+                bucket.push(v);
+            }
+        }
+    }
+    sampled_vals
+        .iter()
+        .map(|vals| pick_best_integer_config(vals))
+        .collect()
+}
+
 /// Apply O(1) 1D (`dist = 1`, `SPECIAL_DISTANCES[1] = [1, 0]` -> `lz_dist = 1`) and 2D
 /// (`dist = dist_multiplier`, `SPECIAL_DISTANCES[0] = [0, 1]` -> `lz_dist = 0`, 1 row above)
 /// LZ77 matching over the decoded `u32` stream when it yields a net reduction.
@@ -207,6 +271,14 @@ pub(super) fn encode_data_entropy_stream(
         .copied()
         .max()
         .map_or(1usize, |m| usize::from(m) + 1);
+
+    // All-zero residual streams (e.g. constant nonzero planes with Zero predictor + leaf offset)
+    // encode at 0 bits/symbol without LZ77; skip LZ77 scanning and allocation completely.
+    if seq.iter().all(|&(_, v)| v == 0) {
+        let configs = vec![IntegerConfig::new(0, 0, 0); num_data_clusters];
+        encode_entropy_stream_no_lz77(bw, leaf_cluster_map, &configs, seq);
+        return;
+    }
 
     // Fast 4-window (`<= 2048` items) pre-screen: on textured scientific planes with negligible
     // 1D/2D run density (<0.5%), skip the full `Vec<LzOp>` scan & allocation completely.
@@ -325,33 +397,11 @@ pub(super) fn encode_data_entropy_stream(
         }
     }
 
-    let use_lz77 = match_saved_items >= 24 && match_saved_items > match_count * 2;
+    let candidate_lz77 = match_saved_items >= 24 && match_saved_items > match_count * 2;
+    let no_lz_configs = select_no_lz77_configs(seq, num_data_clusters);
 
-    if !use_lz77 {
-        // Bounded strided sample (`<= 4096` items per cluster) to select per-cluster IntegerConfig
-        // without allocating full-tile duplicate vectors.
-        let stride = (seq.len() / 8192).max(1);
-        let mut sampled_vals: Vec<Vec<u32>> = vec![Vec::with_capacity(2048); num_data_clusters];
-        for &(c, v) in seq.iter().step_by(stride) {
-            let bucket = &mut sampled_vals[c as usize];
-            if bucket.len() < 4096 {
-                bucket.push(v);
-            }
-        }
-        // Ensure any small/rare cluster skipped by `stride` still has exact samples.
-        if stride > 1 && sampled_vals.iter().any(Vec::is_empty) {
-            for &(c, v) in seq {
-                let bucket = &mut sampled_vals[c as usize];
-                if bucket.len() < 256 {
-                    bucket.push(v);
-                }
-            }
-        }
-        let configs: Vec<IntegerConfig> = sampled_vals
-            .iter()
-            .map(|vals| pick_best_integer_config(vals))
-            .collect();
-        encode_entropy_stream_no_lz77(bw, leaf_cluster_map, &configs, seq);
+    if !candidate_lz77 {
+        encode_entropy_stream_no_lz77(bw, leaf_cluster_map, &no_lz_configs, seq);
         return;
     }
 
@@ -365,16 +415,16 @@ pub(super) fn encode_data_entropy_stream(
     }
     configs.push(lz_dist_conf);
 
-    let mut full_cluster_map = Vec::with_capacity(leaf_cluster_map.len() + 1);
-    full_cluster_map.extend_from_slice(leaf_cluster_map);
-    full_cluster_map.push(lz_dist_cluster);
-
     let mut tokens = Vec::with_capacity(ops.len() + match_count);
+    let mut lz_counts: Vec<[u32; 256]> = vec![[0u32; 256]; num_data_clusters + 1];
+    let mut lz_extra = vec![0u64; num_data_clusters + 1];
     for op in ops {
         match op {
             LzOp::Lit { cluster, val } => {
                 let (tok, eb, nb) = encode_hybrid_uint(configs[cluster as usize], val);
                 debug_assert!(tok < LZ77_MIN_SYMBOL);
+                lz_counts[cluster as usize][tok as usize] += 1;
+                lz_extra[cluster as usize] += u64::from(nb);
                 tokens.push(EncodedToken {
                     cluster,
                     sym: tok as u16,
@@ -390,6 +440,8 @@ pub(super) fn encode_data_entropy_stream(
                 let (ltok, leb, lnb) = encode_hybrid_uint(lz_len_conf, len - LZ77_MIN_LENGTH);
                 let sym = LZ77_MIN_SYMBOL + ltok;
                 debug_assert!(sym < 256);
+                lz_counts[cluster as usize][sym as usize] += 1;
+                lz_extra[cluster as usize] += u64::from(lnb);
                 tokens.push(EncodedToken {
                     cluster,
                     sym: sym as u16,
@@ -397,6 +449,8 @@ pub(super) fn encode_data_entropy_stream(
                     extra_bits: lnb as u8,
                 });
                 let (dtok, deb, dnb) = encode_hybrid_uint(lz_dist_conf, dist_sym);
+                lz_counts[lz_dist_cluster as usize][dtok as usize] += 1;
+                lz_extra[lz_dist_cluster as usize] += u64::from(dnb);
                 tokens.push(EncodedToken {
                     cluster: lz_dist_cluster,
                     sym: dtok as u16,
@@ -406,6 +460,29 @@ pub(super) fn encode_data_entropy_stream(
             }
         }
     }
+
+    // Gate LZ77 on estimated total bit cost (entropy + extra bits + headers), including
+    // ~40 bits of fixed LZ77 framing/distance-cluster/alphabet-expansion overhead.
+    const LZ77_HEADER_OVERHEAD_Q8: u64 = 40 << 8;
+    let lz_cost_q8 = estimate_histograms_cost_q8(&lz_counts, &lz_extra) + LZ77_HEADER_OVERHEAD_Q8;
+
+    let mut no_lz_counts: Vec<[u32; 256]> = vec![[0u32; 256]; num_data_clusters];
+    let mut no_lz_extra = vec![0u64; num_data_clusters];
+    for &(cluster, val) in seq {
+        let (tok, _, nb) = encode_hybrid_uint(no_lz_configs[cluster as usize], val);
+        no_lz_counts[cluster as usize][tok as usize] += 1;
+        no_lz_extra[cluster as usize] += u64::from(nb);
+    }
+    let no_lz_cost_q8 = estimate_histograms_cost_q8(&no_lz_counts, &no_lz_extra);
+
+    if lz_cost_q8 >= no_lz_cost_q8 {
+        encode_entropy_stream_no_lz77(bw, leaf_cluster_map, &no_lz_configs, seq);
+        return;
+    }
+
+    let mut full_cluster_map = Vec::with_capacity(leaf_cluster_map.len() + 1);
+    full_cluster_map.extend_from_slice(leaf_cluster_map);
+    full_cluster_map.push(lz_dist_cluster);
 
     // Write Lz77::Enabled header
     bw.write_bool(true);
@@ -471,9 +548,9 @@ pub(super) fn write_decoder_inner_and_tokens(
         }
     }
 
-    // Use Simple Prefix when every cluster has <= 4 active symbols and the stream is tiny
-    // (saves the 32-bit ANS state on MaConfig tree headers and constant/small tiles).
-    if max_active <= 4 && tokens.len() < 96 {
+    // Use Simple Prefix when every cluster has <= 1 active symbol (0 prefix bits per token at any
+    // length, saving the 32-bit ANS state) or <= 4 active symbols on tiny streams (< 96 tokens).
+    if max_active <= 1 || (max_active <= 4 && tokens.len() < 96) {
         bw.write_bool(true); // use_prefix_code = true
         for &cfg in configs {
             write_integer_config(bw, cfg, 15);
@@ -554,9 +631,9 @@ pub(super) fn write_decoder_inner_and_tokens(
                     code_tables[c][s2 as usize] = (0b11, 2);
                 }
                 4 => {
-                    // Use [1, 2, 3, 3] tree when top symbol has > 40% share, else flat [2, 2, 2, 2].
-                    let sum4: u32 = active_syms.iter().map(|x| x.0).sum();
-                    if active_syms[0].0 * 5 > sum4 * 2 {
+                    // Both shapes have identical header cost; [1, 2, 3, 3] is strictly cheaper
+                    // than [2, 2, 2, 2] iff a + 2b + 3c + 3d < 2(a + b + c + d), i.e., a > c + d.
+                    if active_syms[0].0 > active_syms[2].0 + active_syms[3].0 {
                         let a = active_syms[0].1;
                         let b = active_syms[1].1;
                         let c1 = active_syms[2].1.min(active_syms[3].1);

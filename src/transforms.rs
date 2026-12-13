@@ -423,9 +423,11 @@ pub(super) fn quant_deadzone_snap(val: i32, pred: i32, step: i32, dead: i32) -> 
 /// Guarantees:
 /// - Every pixel's reconstructed RGB/luma stays strictly within `±(q_step / 2)` of the input
 ///   and inside `0..=255`.
-/// - Straight-alpha transparent pixels (`a == 0`) remain bit-exact `0` (`RGB == 0`), avoiding
-///   any transparent-boundary residual bleed while preserving lossless alpha and full downstream
-///   `Palette` / `YCoCg-R` / `SelfCorrecting` / `LZ77` / `rANS` compression.
+/// - Straight-alpha transparent pixels (`a == 0`) preserve their input color samples bit-exact
+///   (already zeroed by `encode_jxl_rgba8` / `encode_jxl_gray_alpha8`, or caller-supplied in
+///   `encode_jxl_planes`), avoiding any transparent-boundary quantization drift while preserving
+///   lossless alpha and full downstream `Palette` / `YCoCg-R` / `SelfCorrecting` / `LZ77` /
+///   `rANS` compression.
 pub(super) fn prequantize_visual_u8_channels(
     raw_channels: &[Vec<i32>],
     width: u32,
@@ -459,7 +461,11 @@ pub(super) fn prequantize_visual_u8_channels(
             let pred_cg = st_cg.predict(PredictorId::Gradient, None);
 
             let (rq, gq, bq) = if alpha.is_some_and(|a| a[idx] == 0) {
-                (0, 0, 0)
+                (
+                    raw_channels[0][idx],
+                    raw_channels[1][idx],
+                    raw_channels[2][idx],
+                )
             } else {
                 let r = raw_channels[0][idx];
                 let g = raw_channels[1][idx];
@@ -493,7 +499,7 @@ pub(super) fn prequantize_visual_u8_channels(
                 let (p, _) = st.step_properties(ch_idx as u32);
                 let pred = st.predict(PredictorId::Gradient, None);
                 let vq = if alpha.is_some_and(|a| a[idx] == 0) {
-                    0
+                    *slot
                 } else {
                     let v = *slot;
                     quant_deadzone_snap(v, pred, step, max_err)

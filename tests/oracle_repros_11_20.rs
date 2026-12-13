@@ -28,7 +28,6 @@ fn decode_planes(codestream: &[u8]) -> (u32, u32, usize, Vec<Vec<f32>>) {
 /// Regression oracle for #13: `encode_jxl_planes` transparent-pixel color handling must not
 /// silently flip between preserving hidden RGB (`lossless: true`) and zeroing it (`quality: 85.0`).
 #[test]
-#[ignore = "tracks #13: planar transparent-pixel color handling silently changes with quality"]
 fn planar_transparent_pixel_color_consistent_across_quality_13() {
     let r = [123u8; 16];
     let g = [45u8; 16];
@@ -74,7 +73,6 @@ fn planar_transparent_pixel_color_consistent_across_quality_13() {
 /// Regression oracle for #19: LZ77 must not bloat constant nonzero planes (`32x1` constant `42`
 /// currently enables LZ77 and expands from 7 bits to 76 bits compared to constant `0`).
 #[test]
-#[ignore = "tracks #19: LZ77 bloats constant nonzero planes"]
 fn constant_nonzero_plane_not_bloated_by_lz77_19() {
     let zeros = [0u8; 32];
     let forties = [42u8; 32];

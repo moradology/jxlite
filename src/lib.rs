@@ -492,6 +492,12 @@ impl JxlPlanes<'_> {
 ///
 /// `bit_depth` must match the sample storage: `U8` takes `Uint8`, `U16` takes `Uint12`, `Uint16`
 /// or `Float16`, and `F32` takes `Float32`. `Uint12` samples above `0x0FFF` are rejected.
+///
+/// Unlike [`encode_jxl_rgba8`] and [`encode_jxl_gray_alpha8`], `encode_jxl_planes` does **not**
+/// clear hidden color samples beneath fully transparent pixels (`alpha == 0`). When an alpha
+/// channel is present (`AlphaMode::Auto` on 2/4 channels or `AlphaMode::Trailing`), color samples
+/// where `alpha == 0` are preserved bit-exact across both lossless and near-lossless quality
+/// settings.
 pub fn encode_jxl_planes(
     planes: JxlPlanes<'_>,
     width: u32,

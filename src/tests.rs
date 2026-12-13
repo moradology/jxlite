@@ -482,3 +482,142 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         }
     }
 }
+
+#[test]
+fn planar_transparent_pixel_color_preserved_across_qualities() {
+    let (w, h) = (8u32, 8u32);
+    let n = (w * h) as usize;
+    // Varying gradient with transparent pixels so both YCoCg-R and per-channel Gradient paths run.
+    let r: Vec<u8> = (0..n).map(|i| ((i * 3 + 50) % 256) as u8).collect();
+    let g: Vec<u8> = (0..n).map(|i| ((i * 3 + 55) % 256) as u8).collect();
+    let b: Vec<u8> = (0..n).map(|i| ((i * 3 + 60) % 256) as u8).collect();
+    let a: Vec<u8> = (0..n).map(|i| if i % 4 == 0 { 0 } else { 220 }).collect();
+
+    let modes = [
+        JxlEncodeOptions::visual(None, true),
+        JxlEncodeOptions::visual(Some(100.0), false),
+        JxlEncodeOptions::visual(Some(85.0), false),
+        JxlEncodeOptions::visual(Some(50.0), false),
+    ];
+
+    // 4-channel planar RGBA: hidden RGB where a == 0 is preserved bit-exact at every quality.
+    for opts in modes {
+        let bytes = encode_jxl_planes(
+            JxlPlanes::U8(&[&r, &g, &b, &a]),
+            w,
+            h,
+            JxlBitDepth::Uint8,
+            opts,
+        )
+        .unwrap();
+        let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
+        for i in 0..n {
+            assert_eq!(planes[3][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(
+                    [planes[0][i], planes[1][i], planes[2][i]],
+                    [r[i], g[i], b[i]],
+                    "planar RGBA transparent pixel {i} changed under {opts:?}"
+                );
+            }
+        }
+    }
+
+    // 2-channel planar LA: hidden luma where a == 0 is preserved bit-exact at every quality.
+    for opts in modes {
+        let bytes =
+            encode_jxl_planes(JxlPlanes::U8(&[&r, &a]), w, h, JxlBitDepth::Uint8, opts).unwrap();
+        let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
+        for i in 0..n {
+            assert_eq!(planes[1][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(
+                    planes[0][i], r[i],
+                    "planar LA transparent pixel {i} changed under {opts:?}"
+                );
+            }
+        }
+    }
+
+    // Interleaved encode_jxl_rgba8 / encode_jxl_gray_alpha8 still zero hidden color under a == 0
+    // at both lossless and near-lossless qualities.
+    let mut rgba = Vec::with_capacity(n * 4);
+    let mut ga = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        rgba.extend_from_slice(&[r[i], g[i], b[i], a[i]]);
+        ga.extend_from_slice(&[r[i], a[i]]);
+    }
+    for (q, lossless) in [(None, true), (Some(85.0), false)] {
+        let bytes_rgba = encode_jxl_rgba8(&rgba, w, h, q, lossless).unwrap();
+        let (_, _, planes_rgba) = decode_metadata_and_u8_planes(&bytes_rgba);
+        for i in 0..n {
+            assert_eq!(planes_rgba[3][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(
+                    [planes_rgba[0][i], planes_rgba[1][i], planes_rgba[2][i]],
+                    [0, 0, 0]
+                );
+            }
+        }
+
+        let bytes_ga = encode_jxl_gray_alpha8(&ga, w, h, q, lossless).unwrap();
+        let (_, _, planes_ga) = decode_metadata_and_u8_planes(&bytes_ga);
+        for i in 0..n {
+            assert_eq!(planes_ga[1][i], a[i]);
+            if a[i] == 0 {
+                assert_eq!(planes_ga[0][i], 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn constant_nonzero_planes_and_4sym_prefix_tree_efficiency() {
+    // Both small (32x1) and large (256x256) constant nonzero planes must match constant-0 size
+    // within 2 bytes (only the MA leaf offset differs; no LZ77 or ANS state bloat).
+    for (w, h) in [(32u32, 1u32), (256, 256)] {
+        let n = (w * h) as usize;
+        let zeros = vec![0u8; n];
+        let forties = vec![42u8; n];
+        let b0 = encode_jxl_planes(
+            JxlPlanes::U8(&[&zeros]),
+            w,
+            h,
+            JxlBitDepth::Uint8,
+            JxlEncodeOptions::lossless(),
+        )
+        .unwrap();
+        let b42 = encode_jxl_planes(
+            JxlPlanes::U8(&[&forties]),
+            w,
+            h,
+            JxlBitDepth::Uint8,
+            JxlEncodeOptions::lossless(),
+        )
+        .unwrap();
+        assert!(
+            b42.len() <= b0.len() + 2,
+            "{w}x{h} constant-42 ({} bytes) bloated vs constant-0 ({} bytes)",
+            b42.len(),
+            b0.len()
+        );
+        let (_, _, planes) = decode_metadata_and_u8_planes(&b42);
+        assert!(planes[0].iter().all(|&v| v == 42));
+    }
+
+    // 4-symbol prefix tree selection: frequencies [36, 27, 18, 9] satisfy a > c + d (36 > 27)
+    // and must choose [1, 2, 3, 3] (171 code bits) over [2, 2, 2, 2] (180 code bits).
+    let mut seq = Vec::with_capacity(90);
+    for (sym, cnt) in [(0u32, 36usize), (1, 27), (2, 18), (3, 9)] {
+        for _ in 0..cnt {
+            seq.push((0u8, sym));
+        }
+    }
+    let mut bw = LsbBitWriter::with_capacity(64);
+    encode_entropy_stream_no_lz77(&mut bw, &[0], &[IntegerConfig::new(2, 0, 0)], &seq);
+    let bytes = bw.finish();
+    // Header is 1 (lz77=0) + 1 (prefix=1) + 4 (int_cfg) + 7 (alpha_sz=4) + 2 (hskip) + 2 (nsym)
+    // + 4*2 (4 syms) + 1 (tree_selector) = 26 bits. With [1,2,3,3] total = 26 + 171 = 197 bits
+    // (25 bytes); with [2,2,2,2] total = 26 + 180 = 206 bits (26 bytes).
+    assert_eq!(bytes.len(), 25);
+}
