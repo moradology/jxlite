@@ -525,8 +525,8 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
 
     // 2-channel planar LA: hidden luma where a == 0 is preserved bit-exact at every quality.
     for opts in modes {
-        let bytes = encode_jxl_planes(JxlPlanes::U8(&[&r, &a]), w, h, JxlBitDepth::Uint8, opts)
-            .unwrap();
+        let bytes =
+            encode_jxl_planes(JxlPlanes::U8(&[&r, &a]), w, h, JxlBitDepth::Uint8, opts).unwrap();
         let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
         for i in 0..n {
             assert_eq!(planes[1][i], a[i]);
@@ -569,4 +569,55 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
             }
         }
     }
+}
+
+#[test]
+fn constant_nonzero_planes_and_4sym_prefix_tree_efficiency() {
+    // Both small (32x1) and large (256x256) constant nonzero planes must match constant-0 size
+    // within 2 bytes (only the MA leaf offset differs; no LZ77 or ANS state bloat).
+    for (w, h) in [(32u32, 1u32), (256, 256)] {
+        let n = (w * h) as usize;
+        let zeros = vec![0u8; n];
+        let forties = vec![42u8; n];
+        let b0 = encode_jxl_planes(
+            JxlPlanes::U8(&[&zeros]),
+            w,
+            h,
+            JxlBitDepth::Uint8,
+            JxlEncodeOptions::lossless(),
+        )
+        .unwrap();
+        let b42 = encode_jxl_planes(
+            JxlPlanes::U8(&[&forties]),
+            w,
+            h,
+            JxlBitDepth::Uint8,
+            JxlEncodeOptions::lossless(),
+        )
+        .unwrap();
+        assert!(
+            b42.len() <= b0.len() + 2,
+            "{w}x{h} constant-42 ({} bytes) bloated vs constant-0 ({} bytes)",
+            b42.len(),
+            b0.len()
+        );
+        let (_, _, planes) = decode_metadata_and_u8_planes(&b42);
+        assert!(planes[0].iter().all(|&v| v == 42));
+    }
+
+    // 4-symbol prefix tree selection: frequencies [36, 27, 18, 9] satisfy a > c + d (36 > 27)
+    // and must choose [1, 2, 3, 3] (171 code bits) over [2, 2, 2, 2] (180 code bits).
+    let mut seq = Vec::with_capacity(90);
+    for (sym, cnt) in [(0u32, 36usize), (1, 27), (2, 18), (3, 9)] {
+        for _ in 0..cnt {
+            seq.push((0u8, sym));
+        }
+    }
+    let mut bw = LsbBitWriter::with_capacity(64);
+    encode_entropy_stream_no_lz77(&mut bw, &[0], &[IntegerConfig::new(2, 0, 0)], &seq);
+    let bytes = bw.finish();
+    // Header is 1 (lz77=0) + 1 (prefix=1) + 4 (int_cfg) + 7 (alpha_sz=4) + 2 (hskip) + 2 (nsym)
+    // + 4*2 (4 syms) + 1 (tree_selector) = 26 bits. With [1,2,3,3] total = 26 + 171 = 197 bits
+    // (25 bytes); with [2,2,2,2] total = 26 + 180 = 206 bits (26 bytes).
+    assert_eq!(bytes.len(), 25);
 }
