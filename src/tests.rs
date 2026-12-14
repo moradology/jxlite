@@ -594,3 +594,112 @@ fn constant_nonzero_planes_and_4sym_prefix_tree_efficiency() {
     // (25 bytes); with [2,2,2,2] total = 26 + 180 = 206 bits (26 bytes).
     assert_eq!(bytes.len(), 25);
 }
+
+/// 32-bit/wasm32 allocation ceiling (`isize::MAX` when `usize` is 32 bits).
+const WASM32_MAX_ALLOC: usize = i32::MAX as usize;
+
+#[test]
+fn validate_dims_rejects_widened_i32_overflow_on_32bit() {
+    // 23200^2 * 4 bytes ≈ 2.15 GB > i32::MAX: valid U8 input, but the widened Vec<i32> overflows.
+    for channels in [1usize, 3, 4] {
+        assert!(
+            matches!(
+                validate_dims_with_limit(23_200, 23_200, channels, WASM32_MAX_ALLOC),
+                Err(Error::InvalidInput(_))
+            ),
+            "{channels} channel(s) must be rejected under a 32-bit ceiling"
+        );
+    }
+    // 16384^2 = 2^28 pixels: 1 channel is 2^30 bytes (fits), 2 channels is 2^31 bytes (> i32::MAX).
+    assert_eq!(
+        validate_dims_with_limit(16_384, 16_384, 1, WASM32_MAX_ALLOC),
+        Ok(16_384 * 16_384)
+    );
+    assert!(validate_dims_with_limit(16_384, 16_384, 2, WASM32_MAX_ALLOC).is_err());
+    // 2^29 - 1 pixels fits only as a single channel; 2^29 pixels never fits.
+    assert!(validate_dims_with_limit(32_768, 16_383, 1, WASM32_MAX_ALLOC).is_ok());
+    assert!(validate_dims_with_limit(32_768, 16_384, 1, WASM32_MAX_ALLOC).is_err());
+}
+
+#[test]
+fn validate_dims_exact_allocation_boundary() {
+    // Every product stays below 2^31 so this also runs on 32-bit targets.
+    let (w, h) = (8_000u32, 8_000u32);
+    let npix = (w as usize) * (h as usize);
+    for channels in [1usize, 2, 4] {
+        let exact = npix * channels * size_of::<i32>();
+        assert_eq!(validate_dims_with_limit(w, h, channels, exact), Ok(npix));
+        assert!(matches!(
+            validate_dims_with_limit(w, h, channels, exact - 1),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+}
+
+#[test]
+fn validate_dims_rejects_group_residual_seq_overflow_on_32bit() {
+    // A 1024x1024 group buffers MAX_SEQ_ELEM_SIZE bytes per sample (LzOp is the widest) for
+    // every channel; with no palette (171 channels): 171 * 2^20 * 12 > i32::MAX.
+    assert_eq!(LZ_OP_SIZE, 12);
+    assert_eq!(MAX_SEQ_ELEM_SIZE, LZ_OP_SIZE);
+    assert!(validate_dims_with_limit(1024, 1024, 170, WASM32_MAX_ALLOC).is_ok());
+    assert!(validate_dims_with_limit(1024, 1024, 171, WASM32_MAX_ALLOC).is_err());
+    assert!(validate_dims_with_limit(1024, 1024, 259, WASM32_MAX_ALLOC).is_err());
+    // Exact boundary, with and without the palette meta-channel.
+    let group = 1024 * 1024 * LZ_OP_SIZE;
+    assert!(validate_dims_with_limit(1024, 1024, 5, 5 * group).is_ok());
+    assert!(validate_dims_with_limit(1024, 1024, 5, 5 * group - 1).is_err());
+    assert!(validate_dims_with_limit(1024, 1024, 4, 5 * group).is_ok());
+    assert!(validate_dims_with_limit(1024, 1024, 4, 5 * group - 1).is_err());
+    // Small images are bounded by their real group size, not GROUP_DIM^2.
+    assert!(validate_dims_with_limit(16, 16, 259, 259 * 256 * LZ_OP_SIZE).is_ok());
+}
+
+#[test]
+fn encode_empty_rgba8_skips_allocation_guard() {
+    // Constant-size empty frame: must not be rejected by the pixel-buffer allocation check.
+    assert_eq!(
+        validate_structural_dims(16_384, 16_384, 4),
+        Ok(16_384 * 16_384)
+    );
+    assert!(validate_dims_with_limit(16_384, 16_384, 4, WASM32_MAX_ALLOC).is_err());
+    let bytes = encode_empty_rgba8(16_384, 16_384).expect("empty frame encodes");
+    assert!(!bytes.is_empty());
+    assert!(encode_empty_rgba8(0, 1).is_err());
+    assert!(encode_empty_rgba8((1 << 20) + 1, 1).is_err());
+}
+
+#[test]
+fn validate_dims_host_isize_max_boundaries() {
+    assert_eq!(
+        validate_dims(23_200, 23_200, 1),
+        validate_dims_with_limit(23_200, 23_200, 1, isize::MAX as usize)
+    );
+    #[cfg(target_pointer_width = "32")]
+    assert!(validate_dims(23_200, 23_200, 1).is_err());
+    assert!(validate_dims_with_limit(1024, 1024, 4, 0).is_err());
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn validate_dims_host_64bit_max_dims() {
+    // Encoder max dims * max channels fits comfortably below isize::MAX on 64-bit hosts.
+    assert_eq!(validate_dims(1 << 20, 1 << 20, 259), Ok(1 << 40));
+    assert_eq!(validate_dims(23_200, 23_200, 4), Ok(23_200 * 23_200));
+    // Multiplication at the ceiling never panics.
+    assert!(validate_dims_with_limit(1 << 20, 1 << 20, 259, usize::MAX).is_ok());
+    assert!(validate_dims_with_limit(1 << 20, 1 << 20, 259, 0).is_err());
+}
+
+#[test]
+fn alpha_mode_is_hash() {
+    let set: std::collections::HashSet<AlphaMode> = [
+        AlphaMode::None,
+        AlphaMode::Auto,
+        AlphaMode::Trailing,
+        AlphaMode::Auto,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(set.len(), 3);
+}
