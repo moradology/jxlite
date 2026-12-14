@@ -260,9 +260,12 @@ pub(super) fn encode_subimage(
         let use_sc = root.uses_self_correcting_for_channel(ch_idx as u32);
         let mut pred_state = ChannelPredictorState::new(pl.width, use_sc);
 
+        // Channel-selection nodes are resolved once per channel, not per pixel.
+        let ch_root = root.resolve_channel(ch_idx as u32);
+
         for &val in &pl.samples {
             let (props, sc_pred) = pred_state.step_properties(ch_idx as u32);
-            let leaf = root.eval(&props);
+            let leaf = ch_root.eval(&props);
             let pred = pred_state.predict(leaf.predictor, sc_pred);
 
             let diff = val.wrapping_sub(pred).wrapping_sub(leaf.offset);

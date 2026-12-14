@@ -95,6 +95,26 @@ impl MaTreeNode {
         }
     }
 
+    /// Resolve all leading `property 0` (channel index) decisions for a fixed channel once,
+    /// returning the subtree whose evaluation no longer depends on the channel index.
+    pub(super) fn resolve_channel(&self, channel_idx: u32) -> &Self {
+        let mut cur = self;
+        while let Self::Decision {
+            property: 0,
+            value,
+            left,
+            right,
+        } = cur
+        {
+            cur = if (channel_idx as i32) > *value {
+                left
+            } else {
+                right
+            };
+        }
+        cur
+    }
+
     pub(super) fn uses_self_correcting_for_channel(&self, channel_idx: u32) -> bool {
         match self {
             Self::Decision {
@@ -141,7 +161,6 @@ impl MaTreeNode {
 /// Serialize the `MaConfig` tree nodes in BFS (level-order) and return the per-leaf cluster map
 /// (`leaf_ctx -> raw_cluster_id`).
 pub(super) fn write_ma_tree_header(bw: &mut LsbBitWriter, root: &MaTreeNode) -> Vec<u8> {
-    let mut ctx_streams: [Vec<u32>; 6] = Default::default();
     let mut seq: Vec<(u8, u32)> = Vec::with_capacity(64);
     let mut leaf_clusters = Vec::with_capacity(16);
 
@@ -157,9 +176,7 @@ pub(super) fn write_ma_tree_header(bw: &mut LsbBitWriter, root: &MaTreeNode) -> 
             } => {
                 let p_tok = property + 1;
                 let v_tok = pack_signed(*value);
-                ctx_streams[1].push(p_tok);
                 seq.push((1, p_tok));
-                ctx_streams[0].push(v_tok);
                 seq.push((0, v_tok));
                 queue.push_back(left);
                 queue.push_back(right);
@@ -171,17 +188,12 @@ pub(super) fn write_ma_tree_header(bw: &mut LsbBitWriter, root: &MaTreeNode) -> 
                 mul_log,
                 mul_bits,
             } => {
-                ctx_streams[1].push(0);
                 seq.push((1, 0));
                 let pred_tok = predictor as u32;
-                ctx_streams[2].push(pred_tok);
                 seq.push((2, pred_tok));
                 let off_tok = pack_signed(offset);
-                ctx_streams[3].push(off_tok);
                 seq.push((3, off_tok));
-                ctx_streams[4].push(mul_log);
                 seq.push((4, mul_log));
-                ctx_streams[5].push(mul_bits);
                 seq.push((5, mul_bits));
                 leaf_clusters.push(cluster);
             }

@@ -42,6 +42,13 @@ pub(super) fn monotone_sort_key(raw: i32, bit_depth: BitDepth) -> u64 {
     }
 }
 
+/// Fibonacci hash slot: the *high* bits of the product, so entropy in upper key bits (e.g. the
+/// exponent/high mantissa of integer-valued `f32`) reaches the table index.
+#[inline(always)]
+fn palette_slot(v: i32, shift: u32) -> usize {
+    ((v as u32).wrapping_mul(0x9E37_79B1) >> shift) as usize
+}
+
 /// Attempt a 1-channel lossless `Palette` transform when the distinct value count `D` is small
 /// enough and its estimated bit cost beats direct spatial prediction.
 pub(super) fn try_single_channel_palette(
@@ -69,13 +76,16 @@ pub(super) fn try_single_channel_palette(
     // Fast open-addressed hash table (power-of-two size >= 2 * max_pal).
     let cap = (max_pal * 2 + 1).next_power_of_two();
     let mask = cap - 1;
+    // Fibonacci hashing: take the *high* bits of the product. Low product bits depend only on
+    // low key bits, which are all zero for integer-valued f32 (#18).
+    let shift = 32 - cap.trailing_zeros();
+    let slot_of = |v: i32| palette_slot(v, shift);
     const EMPTY: u32 = u32::MAX;
     let mut slot_idx = vec![EMPTY; cap];
     let mut keys = Vec::with_capacity(max_pal.min(1024));
 
     for &v in plane {
-        let ku = v as u32;
-        let mut h = (ku.wrapping_mul(0x9E37_79B1)) as usize & mask;
+        let mut h = slot_of(v);
         loop {
             let entry = slot_idx[h];
             if entry == EMPTY {
@@ -104,7 +114,7 @@ pub(super) fn try_single_channel_palette(
     // Rebuild hash map -> sorted rank `0..d`.
     slot_idx.fill(EMPTY);
     for (rank, &v) in keys.iter().enumerate() {
-        let mut h = ((v as u32).wrapping_mul(0x9E37_79B1)) as usize & mask;
+        let mut h = slot_of(v);
         while slot_idx[h] != EMPTY {
             h = (h + 1) & mask;
         }
@@ -113,7 +123,7 @@ pub(super) fn try_single_channel_palette(
 
     let mut indices = Vec::with_capacity(npix);
     for &v in plane {
-        let mut h = ((v as u32).wrapping_mul(0x9E37_79B1)) as usize & mask;
+        let mut h = slot_of(v);
         loop {
             let rank = slot_idx[h];
             if keys[rank as usize] == v {
@@ -511,4 +521,26 @@ pub(super) fn prequantize_visual_u8_channels(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::palette_slot;
+
+    /// #18: integer-valued f32 bit patterns have all-zero low mantissa bits; the slot hash must
+    /// still spread them (low-bit masking collapsed them to a handful of slots).
+    #[test]
+    fn palette_hash_spreads_integer_valued_f32() {
+        let n = 4096usize;
+        let cap = (n * 2 + 1).next_power_of_two();
+        let shift = 32 - cap.trailing_zeros();
+        let mut buckets = vec![0u32; cap];
+        for i in 0..n {
+            buckets[palette_slot((i as f32).to_bits() as i32, shift)] += 1;
+        }
+        let max = *buckets.iter().max().unwrap();
+        let used = buckets.iter().filter(|&&b| b > 0).count();
+        assert!(max <= 16, "max bucket {max}");
+        assert!(used > n / 2, "only {used} slots used");
+    }
 }
