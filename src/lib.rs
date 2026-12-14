@@ -96,6 +96,7 @@ pub enum BitDepth {
 }
 
 impl BitDepth {
+    /// Number of bits per sample signalled in the image header (`8`, `12`, `16` or `32`).
     #[inline]
     pub const fn bits_per_sample(self) -> u32 {
         match self {
@@ -106,6 +107,7 @@ impl BitDepth {
         }
     }
 
+    /// Whether samples are IEEE-754 floating-point (`Float16` or `Float32`).
     #[inline]
     pub const fn is_float(self) -> bool {
         matches!(self, Self::Float16 | Self::Float32)
@@ -113,7 +115,7 @@ impl BitDepth {
 }
 
 /// How [`encode_planes`] interprets trailing alpha channels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AlphaMode {
     /// No alpha semantics: extra channels are generic scientific/extra bands.
     ///
@@ -258,7 +260,7 @@ impl EncodeOptions {
     /// Scientific bit depths (`Uint12`, `Uint16`, `Float16`, `Float32`) are always encoded
     /// bit-exact (`q_step = 1`).
     #[inline]
-    pub fn quant_step(self, bit_depth: BitDepth) -> u32 {
+    pub(crate) fn quant_step(self, bit_depth: BitDepth) -> u32 {
         if self.lossless || bit_depth != BitDepth::Uint8 {
             return 1;
         }
@@ -771,6 +773,25 @@ fn encode_planar_i32(
 }
 
 fn validate_dims(width: u32, height: u32, num_channels: usize) -> Result<usize, Error> {
+    validate_dims_with_limit(width, height, num_channels, isize::MAX as usize)
+}
+
+/// [`validate_dims`] against an explicit allocation ceiling `max_alloc_bytes` (`isize::MAX` on
+/// the host; tests pass `i32::MAX` to model 32-bit/wasm32 targets).
+///
+/// Rejects images whose working buffers could not be allocated on this target, so that
+/// encoding returns `Err` rather than panicking with "capacity overflow":
+///
+/// - the widened planar `i32` channels (`npix * num_channels * size_of::<i32>()`), and
+/// - the per-group packed residual sequence in `encode_subimage` (`Vec<(u8, u32)>` holding
+///   every sample of a group of at most `GROUP_DIM^2` pixels, plus one possible palette
+///   meta-channel).
+fn validate_dims_with_limit(
+    width: u32,
+    height: u32,
+    num_channels: usize,
+    max_alloc_bytes: usize,
+) -> Result<usize, Error> {
     if width == 0 || height == 0 {
         return Err(Error::InvalidInput(
             "JPEG-XL dimensions must be non-zero".into(),
@@ -786,9 +807,25 @@ fn validate_dims(width: u32, height: u32, num_channels: usize) -> Result<usize, 
             "JPEG-XL channel count {num_channels} must be in 1..=259"
         )));
     }
-    (width as usize)
+    let npix = (width as usize)
         .checked_mul(height as usize)
-        .ok_or_else(|| Error::InvalidInput("JPEG-XL pixel count overflow".into()))
+        .ok_or_else(|| Error::InvalidInput("JPEG-XL pixel count overflow".into()))?;
+    let fits = |count: usize, elem_size: usize, planes: usize| {
+        count
+            .checked_mul(planes)
+            .and_then(|n| n.checked_mul(elem_size))
+            .is_some_and(|bytes| bytes <= max_alloc_bytes)
+    };
+    let group_npix = npix.min((GROUP_DIM as usize) * (GROUP_DIM as usize));
+    if !fits(npix, size_of::<i32>(), num_channels)
+        || !fits(group_npix, size_of::<(u8, u32)>(), num_channels + 1)
+    {
+        return Err(Error::InvalidInput(format!(
+            "JPEG-XL image {width}x{height}x{num_channels} exceeds the maximum allocation size \
+             on this target"
+        )));
+    }
+    Ok(npix)
 }
 
 #[cfg(test)]
