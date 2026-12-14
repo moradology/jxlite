@@ -10,21 +10,21 @@ codestreams for planar scientific rasters (`uint8`, `uint12`, `uint16`,
 Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 
 ```rust
-use jxlite::{encode_jxl_planes, encode_jxl_rgb8, JxlBitDepth, JxlEncodeOptions, JxlPlanes};
+use jxlite::{encode_planes, encode_rgb8, BitDepth, EncodeOptions, Planes};
 
 // Two RGB pixels, interleaved, encoded losslessly.
 let rgb = [255, 0, 0, 0, 255, 0];
-let codestream = encode_jxl_rgb8(&rgb, 2, 1, None, true).unwrap();
+let codestream = encode_rgb8(&rgb, 2, 1, EncodeOptions::visual()).unwrap();
 assert_eq!(&codestream[..2], &[0xff, 0x0a]);
 
 // A single-band 2x2 float32 raster, encoded bit-exact.
 let band: [f32; 4] = [0.0, -1.5, f32::NAN, 1e30];
-let codestream = encode_jxl_planes(
-    JxlPlanes::F32(&[&band]),
+let codestream = encode_planes(
+    Planes::F32(&[&band]),
     2,
     2,
-    JxlBitDepth::Float32,
-    JxlEncodeOptions::lossless(),
+    BitDepth::Float32,
+    EncodeOptions::lossless(),
 )
 .unwrap();
 // 32-bit samples need Level 10, so the codestream is wrapped in a JXL container.
@@ -35,15 +35,15 @@ assert_eq!(&codestream[4..8], b"JXL ");
 
 | Function | Input | Modes |
 | --- | --- | --- |
-| `encode_jxl_rgb8` | interleaved RGB `u8` | lossless, near-lossless |
-| `encode_jxl_rgba8` | interleaved RGBA `u8`, straight alpha | lossless, near-lossless |
-| `encode_jxl_gray_alpha8` | interleaved gray + alpha `u8` | lossless, near-lossless |
-| `encode_jxl_empty_rgba8` | width and height only | fully transparent tile |
-| `encode_jxl_planes` | planar bands (`JxlPlanes`) | lossless; near-lossless for `Uint8` only |
+| `encode_rgb8` | interleaved RGB `u8` | lossless, near-lossless |
+| `encode_rgba8` | interleaved RGBA `u8`, straight alpha | lossless, near-lossless |
+| `encode_gray_alpha8` | interleaved gray + alpha `u8` | lossless, near-lossless |
+| `encode_empty_rgba8` | width and height only | fully transparent tile |
+| `encode_planes` | planar bands (`Planes`) | lossless; near-lossless for `Uint8` only |
 
-`encode_jxl_planes` sample types:
+`encode_planes` sample types:
 
-| `JxlPlanes` | `JxlBitDepth` | Value range |
+| `Planes` | `BitDepth` | Value range |
 | --- | --- | --- |
 | `U8` | `Uint8` | `0..=255` |
 | `U16` | `Uint12` | `0..=4095` (larger values are rejected) |
@@ -56,7 +56,7 @@ channels map to gray, RGB, alpha and extra channels.
 
 The `*8` interleaved functions zero the color of fully transparent pixels
 (`a == 0`). They drop the alpha channel when every pixel is opaque.
-`encode_jxl_planes` keeps color values under transparent pixels unchanged.
+`encode_planes` keeps color values under transparent pixels unchanged.
 
 ## Properties
 

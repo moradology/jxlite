@@ -1,5 +1,5 @@
 //! Emit deterministic input samples and Modular streams for the libjxl oracle.
-use jxlite::{JxlBitDepth as Depth, JxlEncodeOptions as Options, JxlPlanes as Planes, *};
+use jxlite::{BitDepth as Depth, EncodeOptions as Options, *};
 use std::{fs, path::PathBuf};
 
 fn main() {
@@ -30,19 +30,15 @@ fn main() {
                     src[c..2 * c].fill(255);
                 }
                 for q in [None, Some(1), Some(75), Some(85), Some(100)] {
-                    let quality = q.map(|x| x as f32);
-                    let lossless = q.is_none();
+                    let opts = match q {
+                        Some(x) => Options::visual().with_quality(x as f32),
+                        None => Options::visual(),
+                    };
                     let stream = match c {
-                        1 => encode_jxl_planes(
-                            Planes::U8(&[&src]),
-                            w,
-                            h,
-                            Depth::Uint8,
-                            Options::visual(quality, lossless),
-                        ),
-                        2 => encode_jxl_gray_alpha8(&src, w, h, quality, lossless),
-                        3 => encode_jxl_rgb8(&src, w, h, quality, lossless),
-                        _ => encode_jxl_rgba8(&src, w, h, quality, lossless),
+                        1 => encode_planes(Planes::U8(&[&src]), w, h, Depth::Uint8, opts),
+                        2 => encode_gray_alpha8(&src, w, h, opts),
+                        3 => encode_rgb8(&src, w, h, opts),
+                        _ => encode_rgba8(&src, w, h, opts),
                     }
                     .unwrap();
                     emit(&format!("u8-{c}-{}", q.unwrap_or(0)), &src, stream);
@@ -65,8 +61,7 @@ fn main() {
                 emit(
                     label,
                     &raw,
-                    encode_jxl_planes(Planes::U16(&[&src]), w, h, depth, Options::lossless())
-                        .unwrap(),
+                    encode_planes(Planes::U16(&[&src]), w, h, depth, Options::lossless()).unwrap(),
                 );
             }
             let src: Vec<_> = values[..n]
@@ -77,7 +72,7 @@ fn main() {
             emit(
                 "f32",
                 &raw,
-                encode_jxl_planes(
+                encode_planes(
                     Planes::F32(&[&src]),
                     w,
                     h,

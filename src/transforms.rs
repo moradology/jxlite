@@ -11,9 +11,9 @@ pub(super) struct ChannelPlane {
 /// Total IEEE-754 / integer monotone ordering key so sorted `Palette` entries form a smooth
 /// monotonic curve (`-Inf < -finite < -0.0 < +0.0 < +finite < +Inf < NaNs`).
 #[inline]
-pub(super) fn monotone_sort_key(raw: i32, bit_depth: JxlBitDepth) -> u64 {
+pub(super) fn monotone_sort_key(raw: i32, bit_depth: BitDepth) -> u64 {
     match bit_depth {
-        JxlBitDepth::Float32 => {
+        BitDepth::Float32 => {
             let bits = raw as u32;
             let is_nan = (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0;
             if is_nan {
@@ -25,7 +25,7 @@ pub(super) fn monotone_sort_key(raw: i32, bit_depth: JxlBitDepth) -> u64 {
                 u64::from(bits ^ 0x8000_0000)
             }
         }
-        JxlBitDepth::Float16 => {
+        BitDepth::Float16 => {
             let bits = (raw as u32) & 0xFFFF;
             let is_nan = (bits & 0x7C00) == 0x7C00 && (bits & 0x03FF) != 0;
             if is_nan {
@@ -36,7 +36,7 @@ pub(super) fn monotone_sort_key(raw: i32, bit_depth: JxlBitDepth) -> u64 {
                 u64::from(bits ^ 0x8000)
             }
         }
-        JxlBitDepth::Uint8 | JxlBitDepth::Uint12 | JxlBitDepth::Uint16 => {
+        BitDepth::Uint8 | BitDepth::Uint12 | BitDepth::Uint16 => {
             (i64::from(raw) - i64::from(i32::MIN)) as u64
         }
     }
@@ -48,16 +48,16 @@ pub(super) fn try_single_channel_palette(
     plane: &[i32],
     width: u32,
     height: u32,
-    bit_depth: JxlBitDepth,
+    bit_depth: BitDepth,
 ) -> Option<(SubimageTransform, Vec<ChannelPlane>)> {
     let npix = plane.len();
     if npix < 64 {
         return None;
     }
     // ISO/IEC 18181-1 `Palette.nb_colours` supports up to `5376 + 65535 = 70_911`.
-    let max_pal = if bit_depth == JxlBitDepth::Float32 {
+    let max_pal = if bit_depth == BitDepth::Float32 {
         npix.clamp(2, 70_911)
-    } else if bit_depth == JxlBitDepth::Uint8 {
+    } else if bit_depth == BitDepth::Uint8 {
         64.min(npix / 4)
     } else {
         (npix / 2).clamp(2, 16_384)
@@ -137,7 +137,7 @@ pub(super) fn try_single_channel_palette(
     let raw_idx_bits = estimate_plane_grad_bits(&indices, width, height);
     // Account for `SelfCorrecting` Weighted Predictor beating `ClampedGradient` on the integer
     // index grid (`planes[1]`), especially vs raw `Float32` where WP is unavailable.
-    let idx_bits = if bit_depth == JxlBitDepth::Float32 {
+    let idx_bits = if bit_depth == BitDepth::Float32 {
         (raw_idx_bits * 86) / 100
     } else {
         raw_idx_bits
@@ -424,8 +424,8 @@ pub(super) fn quant_deadzone_snap(val: i32, pred: i32, step: i32, dead: i32) -> 
 /// - Every pixel's reconstructed RGB/luma stays strictly within `±(q_step / 2)` of the input
 ///   and inside `0..=255`.
 /// - Straight-alpha transparent pixels (`a == 0`) preserve their input color samples bit-exact
-///   (already zeroed by `encode_jxl_rgba8` / `encode_jxl_gray_alpha8`, or caller-supplied in
-///   `encode_jxl_planes`), avoiding any transparent-boundary quantization drift while preserving
+///   (already zeroed by `encode_rgba8` / `encode_gray_alpha8`, or caller-supplied in
+///   `encode_planes`), avoiding any transparent-boundary quantization drift while preserving
 ///   lossless alpha and full downstream `Palette` / `YCoCg-R` / `SelfCorrecting` / `LZ77` /
 ///   `rANS` compression.
 pub(super) fn prequantize_visual_u8_channels(

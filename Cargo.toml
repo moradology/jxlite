@@ -13,4 +13,3 @@ categories = ["compression", "multimedia::images"]
 
 [dev-dependencies]
 jxl-oxide = "0.12"
-proptest = "1"

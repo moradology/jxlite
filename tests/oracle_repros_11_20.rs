@@ -1,6 +1,6 @@
 //! Ignored regression oracles tracking open `jxlite` issues #13 and #19.
 
-use jxlite::{JxlBitDepth, JxlEncodeOptions, JxlPlanes, encode_jxl_planes};
+use jxlite::{BitDepth, EncodeOptions, Planes, encode_planes};
 
 fn decode_planes(codestream: &[u8]) -> (u32, u32, usize, Vec<Vec<f32>>) {
     let img = jxl_oxide::JxlImage::builder()
@@ -25,7 +25,7 @@ fn decode_planes(codestream: &[u8]) -> (u32, u32, usize, Vec<Vec<f32>>) {
     (w, h, ch, planes)
 }
 
-/// Regression oracle for #13: `encode_jxl_planes` transparent-pixel color handling must not
+/// Regression oracle for #13: `encode_planes` transparent-pixel color handling must not
 /// silently flip between preserving hidden RGB (`lossless: true`) and zeroing it (`quality: 85.0`).
 #[test]
 fn planar_transparent_pixel_color_consistent_across_quality_13() {
@@ -35,20 +35,20 @@ fn planar_transparent_pixel_color_consistent_across_quality_13() {
     let a = [0u8; 16];
     let bands: [&[u8]; 4] = [&r, &g, &b, &a];
 
-    let lossless = encode_jxl_planes(
-        JxlPlanes::U8(&bands),
+    let lossless = encode_planes(
+        Planes::U8(&bands),
         4,
         4,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(None, true),
+        BitDepth::Uint8,
+        EncodeOptions::visual(),
     )
     .unwrap();
-    let q85 = encode_jxl_planes(
-        JxlPlanes::U8(&bands),
+    let q85 = encode_planes(
+        Planes::U8(&bands),
         4,
         4,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(Some(85.0), false),
+        BitDepth::Uint8,
+        EncodeOptions::visual().with_quality(85.0),
     )
     .unwrap();
 
@@ -76,20 +76,20 @@ fn planar_transparent_pixel_color_consistent_across_quality_13() {
 fn constant_nonzero_plane_not_bloated_by_lz77_19() {
     let zeros = [0u8; 32];
     let forties = [42u8; 32];
-    let b0 = encode_jxl_planes(
-        JxlPlanes::U8(&[&zeros]),
+    let b0 = encode_planes(
+        Planes::U8(&[&zeros]),
         32,
         1,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::lossless(),
+        BitDepth::Uint8,
+        EncodeOptions::lossless(),
     )
     .unwrap();
-    let b42 = encode_jxl_planes(
-        JxlPlanes::U8(&[&forties]),
+    let b42 = encode_planes(
+        Planes::U8(&[&forties]),
         32,
         1,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::lossless(),
+        BitDepth::Uint8,
+        EncodeOptions::lossless(),
     )
     .unwrap();
     assert!(
