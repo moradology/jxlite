@@ -28,6 +28,7 @@ use std::fmt;
 
 /// Error returned when encoding a JPEG-XL Modular codestream fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// Invalid image dimensions, bit depth, or sample values.
     InvalidInput(String),
@@ -80,7 +81,8 @@ const GROUP_DIM: u32 = 1024;
 
 /// Supported sample types for Modular JPEG-XL encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum JxlBitDepth {
+#[non_exhaustive]
+pub enum BitDepth {
     /// 8-bit unsigned integer (`0..=255`).
     Uint8,
     /// 12-bit unsigned integer (`0..=4095`).
@@ -93,7 +95,7 @@ pub enum JxlBitDepth {
     Float32,
 }
 
-impl JxlBitDepth {
+impl BitDepth {
     #[inline]
     pub const fn bits_per_sample(self) -> u32 {
         match self {
@@ -110,7 +112,7 @@ impl JxlBitDepth {
     }
 }
 
-/// How [`encode_jxl_planes`] interprets trailing alpha channels.
+/// How [`encode_planes`] interprets trailing alpha channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AlphaMode {
     /// No alpha semantics: extra channels are generic scientific/extra bands.
@@ -160,23 +162,34 @@ impl AlphaMode {
 }
 
 /// Options controlling Modular JPEG-XL encoding.
+///
+/// Construct with [`EncodeOptions::lossless`], [`EncodeOptions::visual`] or [`Default`], then
+/// refine with the `with_*` builder methods:
+///
+/// ```
+/// use jxlite::{AlphaMode, EncodeOptions};
+///
+/// let exact = EncodeOptions::lossless();
+/// let lossy = EncodeOptions::visual().with_quality(85.0);
+/// let masked = EncodeOptions::lossless().with_alpha(AlphaMode::Trailing);
+/// assert!(exact.is_lossless() && !lossy.is_lossless());
+/// assert_eq!(lossy.quality(), Some(85.0));
+/// assert_eq!(masked.alpha(), AlphaMode::Trailing);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct JxlEncodeOptions {
-    /// Optional visual quality in `1.0..=100.0` (used when `lossless == false` on `Uint8`).
-    pub quality: Option<f32>,
-    /// Bit-exact lossless mode (`true` forces `q_step = 1`).
-    pub lossless: bool,
-    /// How [`encode_jxl_planes`] interprets trailing alpha channels.
-    pub alpha: AlphaMode,
+pub struct EncodeOptions {
+    quality: Option<f32>,
+    lossless: bool,
+    alpha: AlphaMode,
 }
 
-impl Default for JxlEncodeOptions {
+impl Default for EncodeOptions {
     fn default() -> Self {
         Self::lossless()
     }
 }
 
-impl JxlEncodeOptions {
+impl EncodeOptions {
     /// Bit-exact lossless scientific configuration (no alpha semantics on extra bands).
     #[inline]
     pub const fn lossless() -> Self {
@@ -187,21 +200,57 @@ impl JxlEncodeOptions {
         }
     }
 
-    /// Visual 8-bit configuration (infers Gray/GrayAlpha/RGB/RGBA from 1–4 channel counts).
+    /// Bit-exact lossless visual configuration (infers Gray/GrayAlpha/RGB/RGBA from 1–4
+    /// channel counts). Chain [`Self::with_quality`] for near-lossless encoding.
     #[inline]
-    pub const fn visual(quality: Option<f32>, lossless: bool) -> Self {
+    pub const fn visual() -> Self {
         Self {
-            quality,
-            lossless,
+            quality: None,
+            lossless: true,
             alpha: AlphaMode::Auto,
         }
     }
 
-    /// Override how trailing alpha channels are interpreted.
+    /// Enable near-lossless encoding at visual `quality` in `1.0..=100.0` (only affects
+    /// [`BitDepth::Uint8`]; `>= 99.5` is bit-exact).
+    #[inline]
+    pub const fn with_quality(mut self, quality: f32) -> Self {
+        self.quality = Some(quality);
+        self.lossless = false;
+        self
+    }
+
+    /// Force bit-exact lossless (`true`) or near-lossless (`false`, default quality 85 unless
+    /// set with [`Self::with_quality`]) encoding.
+    #[inline]
+    pub const fn with_lossless(mut self, lossless: bool) -> Self {
+        self.lossless = lossless;
+        self
+    }
+
+    /// Override how trailing alpha channels are interpreted by [`encode_planes`].
     #[inline]
     pub const fn with_alpha(mut self, alpha: AlphaMode) -> Self {
         self.alpha = alpha;
         self
+    }
+
+    /// Configured near-lossless quality, if any.
+    #[inline]
+    pub const fn quality(&self) -> Option<f32> {
+        self.quality
+    }
+
+    /// Whether bit-exact lossless encoding is requested.
+    #[inline]
+    pub const fn is_lossless(&self) -> bool {
+        self.lossless
+    }
+
+    /// Configured alpha interpretation.
+    #[inline]
+    pub const fn alpha(&self) -> AlphaMode {
+        self.alpha
     }
 
     /// Near-lossless quantization step (`1` = bit-exact lossless).
@@ -209,8 +258,8 @@ impl JxlEncodeOptions {
     /// Scientific bit depths (`Uint12`, `Uint16`, `Float16`, `Float32`) are always encoded
     /// bit-exact (`q_step = 1`).
     #[inline]
-    pub fn quant_step(self, bit_depth: JxlBitDepth) -> u32 {
-        if self.lossless || bit_depth != JxlBitDepth::Uint8 {
+    pub fn quant_step(self, bit_depth: BitDepth) -> u32 {
+        if self.lossless || bit_depth != BitDepth::Uint8 {
             return 1;
         }
         let q = self
@@ -234,14 +283,14 @@ impl JxlEncodeOptions {
 /// - Fully transparent pixels (`a == 0`) have their RGB channels zeroed to prevent dark fringes
 ///   and maximize spatial compressibility.
 /// - When every pixel is opaque (`a == 255`), the alpha extra channel is omitted automatically.
-/// - In near-lossless mode (`!lossless`), RGB uses closed-loop quantization while alpha remains
+/// - `options.alpha()` is ignored; the channel layout is always inferred.
+/// - In near-lossless mode (`!options.is_lossless()`), RGB uses closed-loop quantization while alpha remains
 ///   bit-exact lossless.
-pub fn encode_jxl_rgba8(
+pub fn encode_rgba8(
     rgba: &[u8],
     width: u32,
     height: u32,
-    quality: Option<f32>,
-    lossless: bool,
+    options: EncodeOptions,
 ) -> Result<Vec<u8>, Error> {
     let npix = validate_dims(width, height, 4)?;
     let byte_len = npix
@@ -255,7 +304,7 @@ pub fn encode_jxl_rgba8(
     }
     let src = &rgba[..byte_len];
     if src.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-        return encode_jxl_empty_rgba8(width, height);
+        return encode_empty_rgba8(width, height);
     }
     let all_opaque = src.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
 
@@ -268,12 +317,12 @@ pub fn encode_jxl_rgba8(
             g.push(i32::from(px[1]));
             b.push(i32::from(px[2]));
         }
-        encode_jxl_planar_i32(
+        encode_planar_i32(
             &[r, g, b],
             width,
             height,
-            JxlBitDepth::Uint8,
-            JxlEncodeOptions::visual(quality, lossless),
+            BitDepth::Uint8,
+            options.with_alpha(AlphaMode::Auto),
         )
     } else {
         let mut a = Vec::with_capacity(npix);
@@ -290,21 +339,21 @@ pub fn encode_jxl_rgba8(
                 a.push(i32::from(px[3]));
             }
         }
-        encode_jxl_planar_i32(
+        encode_planar_i32(
             &[r, g, b, a],
             width,
             height,
-            JxlBitDepth::Uint8,
-            JxlEncodeOptions::visual(quality, lossless),
+            BitDepth::Uint8,
+            options.with_alpha(AlphaMode::Auto),
         )
     }
 }
 
 /// Encode a constant all-zero transparent `width x height` RGBA8 JPEG-XL image without allocating
 /// pixel or residual buffers (`O(1)` memory for single-group tiles, `O(num_groups)` TOC for multi-group).
-pub fn encode_jxl_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error> {
+pub fn encode_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error> {
     let _ = validate_dims(width, height, 4)?;
-    let bit_depth = JxlBitDepth::Uint8;
+    let bit_depth = BitDepth::Uint8;
     let is_gray = false;
     let num_extra = 1usize;
     let has_alpha = true;
@@ -375,12 +424,13 @@ pub fn encode_jxl_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error>
 }
 
 /// Encode an 8-bit RGB buffer (`width * height * 3` bytes, interleaved) as JPEG-XL.
-pub fn encode_jxl_rgb8(
+///
+/// `options.alpha()` is ignored.
+pub fn encode_rgb8(
     rgb: &[u8],
     width: u32,
     height: u32,
-    quality: Option<f32>,
-    lossless: bool,
+    options: EncodeOptions,
 ) -> Result<Vec<u8>, Error> {
     let npix = validate_dims(width, height, 3)?;
     let byte_len = npix
@@ -401,23 +451,22 @@ pub fn encode_jxl_rgb8(
         g.push(i32::from(px[1]));
         b.push(i32::from(px[2]));
     }
-    encode_jxl_planar_i32(
+    encode_planar_i32(
         &[r, g, b],
         width,
         height,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(quality, lossless),
+        BitDepth::Uint8,
+        options.with_alpha(AlphaMode::Auto),
     )
 }
 
 /// Encode an 8-bit Grayscale + Alpha (`width * height * 2` bytes, interleaved `[Y, A]`) buffer
 /// as JPEG-XL, omitting alpha if every pixel has `A == 255` and zeroing `Y` where `A == 0`.
-pub fn encode_jxl_gray_alpha8(
+pub fn encode_gray_alpha8(
     ga: &[u8],
     width: u32,
     height: u32,
-    quality: Option<f32>,
-    lossless: bool,
+    options: EncodeOptions,
 ) -> Result<Vec<u8>, Error> {
     let npix = validate_dims(width, height, 2)?;
     let byte_len = npix
@@ -436,12 +485,12 @@ pub fn encode_jxl_gray_alpha8(
         for px in src.as_chunks::<2>().0 {
             y_plane.push(i32::from(px[0]));
         }
-        encode_jxl_planar_i32(
+        encode_planar_i32(
             &[y_plane],
             width,
             height,
-            JxlBitDepth::Uint8,
-            JxlEncodeOptions::visual(quality, lossless),
+            BitDepth::Uint8,
+            options.with_alpha(AlphaMode::Auto),
         )
     } else {
         let mut a_plane = Vec::with_capacity(npix);
@@ -454,30 +503,31 @@ pub fn encode_jxl_gray_alpha8(
                 a_plane.push(i32::from(px[1]));
             }
         }
-        encode_jxl_planar_i32(
+        encode_planar_i32(
             &[y_plane, a_plane],
             width,
             height,
-            JxlBitDepth::Uint8,
-            JxlEncodeOptions::visual(quality, lossless),
+            BitDepth::Uint8,
+            options.with_alpha(AlphaMode::Auto),
         )
     }
 }
 
 /// Borrowed planar sample bands (`bands[i]` holds at least `width * height` samples; extra
 /// trailing samples are ignored).
-#[derive(Debug, Clone, Copy)]
-pub enum JxlPlanes<'a> {
-    /// `u8` bands, encoded as [`JxlBitDepth::Uint8`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Planes<'a> {
+    /// `u8` bands, encoded as [`BitDepth::Uint8`].
     U8(&'a [&'a [u8]]),
-    /// `u16` bands, encoded as [`JxlBitDepth::Uint12`], [`JxlBitDepth::Uint16`] or
-    /// [`JxlBitDepth::Float16`] (raw binary16 bits).
+    /// `u16` bands, encoded as [`BitDepth::Uint12`], [`BitDepth::Uint16`] or
+    /// [`BitDepth::Float16`] (raw binary16 bits).
     U16(&'a [&'a [u16]]),
-    /// `f32` bands, encoded bit-exact as [`JxlBitDepth::Float32`].
+    /// `f32` bands, encoded bit-exact as [`BitDepth::Float32`].
     F32(&'a [&'a [f32]]),
 }
 
-impl JxlPlanes<'_> {
+impl Planes<'_> {
     #[inline]
     const fn len(&self) -> usize {
         match self {
@@ -493,17 +543,17 @@ impl JxlPlanes<'_> {
 /// `bit_depth` must match the sample storage: `U8` takes `Uint8`, `U16` takes `Uint12`, `Uint16`
 /// or `Float16`, and `F32` takes `Float32`. `Uint12` samples above `0x0FFF` are rejected.
 ///
-/// Unlike [`encode_jxl_rgba8`] and [`encode_jxl_gray_alpha8`], `encode_jxl_planes` does **not**
+/// Unlike [`encode_rgba8`] and [`encode_gray_alpha8`], `encode_planes` does **not**
 /// clear hidden color samples beneath fully transparent pixels (`alpha == 0`). When an alpha
 /// channel is present (`AlphaMode::Auto` on 2/4 channels or `AlphaMode::Trailing`), color samples
 /// where `alpha == 0` are preserved bit-exact across both lossless and near-lossless quality
 /// settings.
-pub fn encode_jxl_planes(
-    planes: JxlPlanes<'_>,
+pub fn encode_planes(
+    planes: Planes<'_>,
     width: u32,
     height: u32,
-    bit_depth: JxlBitDepth,
-    options: JxlEncodeOptions,
+    bit_depth: BitDepth,
+    options: EncodeOptions,
 ) -> Result<Vec<u8>, Error> {
     fn widen<T: Copy>(
         bands: &[&[T]],
@@ -525,23 +575,23 @@ pub fn encode_jxl_planes(
     }
 
     let depth_ok = match planes {
-        JxlPlanes::U8(_) => bit_depth == JxlBitDepth::Uint8,
-        JxlPlanes::U16(_) => matches!(
+        Planes::U8(_) => bit_depth == BitDepth::Uint8,
+        Planes::U16(_) => matches!(
             bit_depth,
-            JxlBitDepth::Uint12 | JxlBitDepth::Uint16 | JxlBitDepth::Float16
+            BitDepth::Uint12 | BitDepth::Uint16 | BitDepth::Float16
         ),
-        JxlPlanes::F32(_) => bit_depth == JxlBitDepth::Float32,
+        Planes::F32(_) => bit_depth == BitDepth::Float32,
     };
     if !depth_ok {
         return Err(Error::Unsupported(format!(
-            "JxlBitDepth {bit_depth:?} does not match the planar sample type"
+            "BitDepth {bit_depth:?} does not match the planar sample type"
         )));
     }
     let npix = validate_dims(width, height, planes.len())?;
     let channels = match planes {
-        JxlPlanes::U8(bands) => widen(bands, npix, |v| Ok(i32::from(v)))?,
-        JxlPlanes::U16(bands) => {
-            let max_val: u16 = if bit_depth == JxlBitDepth::Uint12 {
+        Planes::U8(bands) => widen(bands, npix, |v| Ok(i32::from(v)))?,
+        Planes::U16(bands) => {
+            let max_val: u16 = if bit_depth == BitDepth::Uint12 {
                 0x0FFF
             } else {
                 0xFFFF
@@ -555,25 +605,25 @@ pub fn encode_jxl_planes(
                 Ok(i32::from(v))
             })?
         }
-        JxlPlanes::F32(bands) => widen(bands, npix, |v| Ok(v.to_bits() as i32))?,
+        Planes::F32(bands) => widen(bands, npix, |v| Ok(v.to_bits() as i32))?,
     };
-    encode_jxl_planar_i32(&channels, width, height, bit_depth, options)
+    encode_planar_i32(&channels, width, height, bit_depth, options)
 }
 
 /// Encode planar raw Modular `i32` channel grids (`channels.len()` in `1..=259`).
-fn encode_jxl_planar_i32(
+fn encode_planar_i32(
     channels: &[Vec<i32>],
     width: u32,
     height: u32,
-    bit_depth: JxlBitDepth,
-    options: JxlEncodeOptions,
+    bit_depth: BitDepth,
+    options: EncodeOptions,
 ) -> Result<Vec<u8>, Error> {
     let npix = validate_dims(width, height, channels.len())?;
     let sample_range: Option<(i32, i32)> = match bit_depth {
-        JxlBitDepth::Uint8 => Some((0, 255)),
-        JxlBitDepth::Uint12 => Some((0, 4095)),
-        JxlBitDepth::Uint16 | JxlBitDepth::Float16 => Some((0, 65_535)),
-        JxlBitDepth::Float32 => None,
+        BitDepth::Uint8 => Some((0, 255)),
+        BitDepth::Uint12 => Some((0, 4095)),
+        BitDepth::Uint16 | BitDepth::Float16 => Some((0, 65_535)),
+        BitDepth::Float32 => None,
     };
     for ch in channels {
         if ch.len() != npix {
@@ -599,7 +649,7 @@ fn encode_jxl_planar_i32(
 
     // 16-bit buffers are safe in jxl-oxide only when bit_depth is Uint8 (all samples in 0..=255,
     // YCoCg-R in -255..=255, and palette sizes <= 256 < 16384).
-    let modular_16bit_buffers = bit_depth == JxlBitDepth::Uint8;
+    let modular_16bit_buffers = bit_depth == BitDepth::Uint8;
 
     let mut bw = LsbBitWriter::with_capacity(npix.min(65_536) + 256);
     write_image_header(

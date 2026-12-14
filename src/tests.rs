@@ -34,7 +34,7 @@ fn rgba8_lossless_roundtrip_opaque_and_transparent() {
         px[2] = (i * 29 % 256) as u8;
         px[3] = if i % 5 == 0 { 0 } else { 200 };
     }
-    let bytes = encode_jxl_rgba8(&rgba, w, h, None, true).unwrap();
+    let bytes = encode_rgba8(&rgba, w, h, EncodeOptions::visual()).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (w, h, 4));
     for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
@@ -51,7 +51,7 @@ fn rgba8_lossless_roundtrip_opaque_and_transparent() {
 #[test]
 fn rgb8_and_gray_alpha8_roundtrip() {
     let rgb: Vec<u8> = (0..16 * 12 * 3).map(|i| ((i * 31) % 256) as u8).collect();
-    let bytes = encode_jxl_rgb8(&rgb, 16, 12, None, true).unwrap();
+    let bytes = encode_rgb8(&rgb, 16, 12, EncodeOptions::visual()).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (16, 12, 3));
 
@@ -62,7 +62,7 @@ fn rgb8_and_gray_alpha8_roundtrip() {
     }
 
     let ga: Vec<u8> = (0..11 * 9 * 2).map(|i| ((i * 17) % 256) as u8).collect();
-    let bytes = encode_jxl_gray_alpha8(&ga, 11, 9, None, true).unwrap();
+    let bytes = encode_gray_alpha8(&ga, 11, 9, EncodeOptions::visual()).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (11, 9, 2));
     for (i, &[gray, alpha]) in ga.as_chunks::<2>().0.iter().enumerate() {
@@ -76,18 +76,18 @@ fn rgb8_and_gray_alpha8_roundtrip() {
 
 #[test]
 fn empty_rgba8_and_planes_u16_f32_roundtrip() {
-    let empty = encode_jxl_empty_rgba8(64, 64).unwrap();
+    let empty = encode_empty_rgba8(64, 64).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&empty);
     assert_eq!((dw, dh, ch), (64, 64, 4));
     assert!(planes[3].iter().all(|&a| a == 0.0));
 
     let u16_plane: Vec<u16> = (0..16 * 16).map(|i| (i as u16).wrapping_mul(137)).collect();
-    let bytes = encode_jxl_planes(
-        JxlPlanes::U16(&[&u16_plane]),
+    let bytes = encode_planes(
+        Planes::U16(&[&u16_plane]),
         16,
         16,
-        JxlBitDepth::Uint16,
-        JxlEncodeOptions::default(),
+        BitDepth::Uint16,
+        EncodeOptions::default(),
     )
     .unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
@@ -98,12 +98,12 @@ fn empty_rgba8_and_planes_u16_f32_roundtrip() {
     }
 
     let f32_plane: Vec<f32> = (0..16 * 16).map(|i| (i as f32) * 0.25 - 10.0).collect();
-    let bytes = encode_jxl_planes(
-        JxlPlanes::F32(&[&f32_plane]),
+    let bytes = encode_planes(
+        Planes::F32(&[&f32_plane]),
         16,
         16,
-        JxlBitDepth::Float32,
-        JxlEncodeOptions::default(),
+        BitDepth::Float32,
+        EncodeOptions::default(),
     )
     .unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
@@ -124,12 +124,11 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
         assert!(bytes.starts_with(LEVEL10_CONTAINER_MAGIC));
         assert_eq!(&bytes[32..41], JXLL_LEVEL10_BOX);
     };
-    let opts = JxlEncodeOptions::default();
+    let opts = EncodeOptions::default();
 
     // Uint8 uses modular_16bit_buffers = true -> bare Level 5 codestream.
     let u8_plane: Vec<u8> = (0..16).map(|i| (i * 17) as u8).collect();
-    let u8_bytes =
-        encode_jxl_planes(JxlPlanes::U8(&[&u8_plane]), 4, 4, JxlBitDepth::Uint8, opts).unwrap();
+    let u8_bytes = encode_planes(Planes::U8(&[&u8_plane]), 4, 4, BitDepth::Uint8, opts).unwrap();
     assert!(u8_bytes.starts_with(BARE_CODESTREAM_MAGIC));
     let (dw, dh, ch, planes) = decode_u8_planes(&u8_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -139,14 +138,8 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
 
     // Uint12 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
     let u12_plane: Vec<u16> = (0..16).map(|i| (i * 257) as u16).collect();
-    let u12_bytes = encode_jxl_planes(
-        JxlPlanes::U16(&[&u12_plane]),
-        4,
-        4,
-        JxlBitDepth::Uint12,
-        opts,
-    )
-    .unwrap();
+    let u12_bytes =
+        encode_planes(Planes::U16(&[&u12_plane]), 4, 4, BitDepth::Uint12, opts).unwrap();
     assert_level10(&u12_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&u12_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -156,14 +149,8 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
 
     // Uint16 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
     let u16_plane: Vec<u16> = (0..16).map(|i| (i * 4099) as u16).collect();
-    let u16_bytes = encode_jxl_planes(
-        JxlPlanes::U16(&[&u16_plane]),
-        4,
-        4,
-        JxlBitDepth::Uint16,
-        opts,
-    )
-    .unwrap();
+    let u16_bytes =
+        encode_planes(Planes::U16(&[&u16_plane]), 4, 4, BitDepth::Uint16, opts).unwrap();
     assert_level10(&u16_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&u16_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -179,14 +166,8 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
     let f16_expected: [f32; 16] = [
         1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
     ];
-    let f16_bytes = encode_jxl_planes(
-        JxlPlanes::U16(&[&f16_bits]),
-        4,
-        4,
-        JxlBitDepth::Float16,
-        opts,
-    )
-    .unwrap();
+    let f16_bytes =
+        encode_planes(Planes::U16(&[&f16_bits]), 4, 4, BitDepth::Float16, opts).unwrap();
     assert_level10(&f16_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&f16_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -196,14 +177,8 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
 
     // Float32 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
     let f32_plane: Vec<f32> = (0..16).map(|i| (i as f32) * 0.125 - 1.5).collect();
-    let f32_bytes = encode_jxl_planes(
-        JxlPlanes::F32(&[&f32_plane]),
-        4,
-        4,
-        JxlBitDepth::Float32,
-        opts,
-    )
-    .unwrap();
+    let f32_bytes =
+        encode_planes(Planes::F32(&[&f32_plane]), 4, 4, BitDepth::Float32, opts).unwrap();
     assert_level10(&f32_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&f32_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -250,12 +225,12 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
     let a: Vec<u8> = (0..n).map(|i| if i % 5 == 0 { 0 } else { 200 }).collect();
 
     // 1-channel visual -> Grayscale, 0 extra channels.
-    let bytes = encode_jxl_planes(
-        JxlPlanes::U8(&[&r]),
+    let bytes = encode_planes(
+        Planes::U8(&[&r]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(None, true),
+        BitDepth::Uint8,
+        EncodeOptions::visual(),
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -264,12 +239,12 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
     assert_eq!(planes, vec![r.clone()]);
 
     // 2-channel visual -> Grayscale + straight Alpha.
-    let bytes = encode_jxl_planes(
-        JxlPlanes::U8(&[&r, &a]),
+    let bytes = encode_planes(
+        Planes::U8(&[&r, &a]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(None, true),
+        BitDepth::Uint8,
+        EncodeOptions::visual(),
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -283,12 +258,12 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
     assert_eq!(planes, vec![r.clone(), a.clone()]);
 
     // 3-channel visual (lossless) -> RGB, 0 extra channels (not Gray + Extra + Alpha).
-    let bytes = encode_jxl_planes(
-        JxlPlanes::U8(&[&r, &g, &b]),
+    let bytes = encode_planes(
+        Planes::U8(&[&r, &g, &b]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(None, true),
+        BitDepth::Uint8,
+        EncodeOptions::visual(),
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -297,12 +272,12 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
     assert_eq!(planes, vec![r.clone(), g.clone(), b.clone()]);
 
     // 3-channel visual (near-lossless) -> RGB, 0 extra channels, and B == 0 does not zero R.
-    let bytes = encode_jxl_planes(
-        JxlPlanes::U8(&[&r, &g, &b]),
+    let bytes = encode_planes(
+        Planes::U8(&[&r, &g, &b]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(Some(85.0), false),
+        BitDepth::Uint8,
+        EncodeOptions::visual().with_quality(85.0),
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -320,12 +295,12 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
     }
 
     // 4-channel visual -> RGB + straight Alpha.
-    let bytes = encode_jxl_planes(
-        JxlPlanes::U8(&[&r, &g, &b, &a]),
+    let bytes = encode_planes(
+        Planes::U8(&[&r, &g, &b, &a]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(None, true),
+        BitDepth::Uint8,
+        EncodeOptions::visual(),
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -347,24 +322,24 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
     let p: Vec<u8> = (0..16).map(|i| (i * 15) as u8).collect();
 
     // AlphaMode::None on 2 and 4 channels emits generic extra channels, not Alpha.
-    let bytes2 = encode_jxl_planes(
-        JxlPlanes::U8(&[&p, &p]),
+    let bytes2 = encode_planes(
+        Planes::U8(&[&p, &p]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::lossless(),
+        BitDepth::Uint8,
+        EncodeOptions::lossless(),
     )
     .unwrap();
     let (is_gray2, ec2, _) = decode_metadata_and_u8_planes(&bytes2);
     assert!(is_gray2);
     assert_eq!(ec2, vec![ExtraChannelType::Optional]);
 
-    let bytes4 = encode_jxl_planes(
-        JxlPlanes::U8(&[&p, &p, &p, &p]),
+    let bytes4 = encode_planes(
+        Planes::U8(&[&p, &p, &p, &p]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::lossless(),
+        BitDepth::Uint8,
+        EncodeOptions::lossless(),
     )
     .unwrap();
     let (is_gray4, ec4, _) = decode_metadata_and_u8_planes(&bytes4);
@@ -372,12 +347,12 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
     assert_eq!(ec4, vec![ExtraChannelType::Optional]);
 
     // AlphaMode::Trailing on 3 channels -> Gray + 1 generic extra + 1 straight Alpha.
-    let bytes3_trailing = encode_jxl_planes(
-        JxlPlanes::U8(&[&p, &p, &p]),
+    let bytes3_trailing = encode_planes(
+        Planes::U8(&[&p, &p, &p]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+        BitDepth::Uint8,
+        EncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
     )
     .unwrap();
     let (is_gray3, ec3, _) = decode_metadata_and_u8_planes(&bytes3_trailing);
@@ -393,12 +368,12 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
     );
 
     // AlphaMode::Auto on 5 channels -> RGB + 2 generic extra channels (no surprise alpha).
-    let bytes5_auto = encode_jxl_planes(
-        JxlPlanes::U8(&[&p, &p, &p, &p, &p]),
+    let bytes5_auto = encode_planes(
+        Planes::U8(&[&p, &p, &p, &p, &p]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(None, true),
+        BitDepth::Uint8,
+        EncodeOptions::visual(),
     )
     .unwrap();
     let (is_gray5a, ec5a, _) = decode_metadata_and_u8_planes(&bytes5_auto);
@@ -409,12 +384,12 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
     );
 
     // AlphaMode::Trailing on 5 channels -> RGB + 1 generic extra + 1 straight Alpha.
-    let bytes5_trailing = encode_jxl_planes(
-        JxlPlanes::U8(&[&p, &p, &p, &p, &p]),
+    let bytes5_trailing = encode_planes(
+        Planes::U8(&[&p, &p, &p, &p, &p]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+        BitDepth::Uint8,
+        EncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
     )
     .unwrap();
     let (is_gray5t, ec5t, _) = decode_metadata_and_u8_planes(&bytes5_trailing);
@@ -430,12 +405,12 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
     );
 
     // AlphaMode::Trailing on 1 channel is rejected.
-    let err = encode_jxl_planes(
-        JxlPlanes::U8(&[&p]),
+    let err = encode_planes(
+        Planes::U8(&[&p]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+        BitDepth::Uint8,
+        EncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
     )
     .unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)));
@@ -443,12 +418,14 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
     // Near-lossless 5-plane Trailing: generic extra channel + trailing alpha stay bit-exact.
     let extra: Vec<u8> = (0..16).map(|i| (i * 13 + 5) as u8).collect();
     let alpha: Vec<u8> = (0..16).map(|i| if i % 3 == 0 { 0 } else { 255 }).collect();
-    let bytes5_nl = encode_jxl_planes(
-        JxlPlanes::U8(&[&p, &p, &p, &extra, &alpha]),
+    let bytes5_nl = encode_planes(
+        Planes::U8(&[&p, &p, &p, &extra, &alpha]),
         w,
         h,
-        JxlBitDepth::Uint8,
-        JxlEncodeOptions::visual(Some(80.0), false).with_alpha(AlphaMode::Trailing),
+        BitDepth::Uint8,
+        EncodeOptions::visual()
+            .with_quality(80.0)
+            .with_alpha(AlphaMode::Trailing),
     )
     .unwrap();
     let (is_gray5nl, ec5nl, planes5nl) = decode_metadata_and_u8_planes(&bytes5_nl);
@@ -494,22 +471,16 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
     let a: Vec<u8> = (0..n).map(|i| if i % 4 == 0 { 0 } else { 220 }).collect();
 
     let modes = [
-        JxlEncodeOptions::visual(None, true),
-        JxlEncodeOptions::visual(Some(100.0), false),
-        JxlEncodeOptions::visual(Some(85.0), false),
-        JxlEncodeOptions::visual(Some(50.0), false),
+        EncodeOptions::visual(),
+        EncodeOptions::visual().with_quality(100.0),
+        EncodeOptions::visual().with_quality(85.0),
+        EncodeOptions::visual().with_quality(50.0),
     ];
 
     // 4-channel planar RGBA: hidden RGB where a == 0 is preserved bit-exact at every quality.
     for opts in modes {
-        let bytes = encode_jxl_planes(
-            JxlPlanes::U8(&[&r, &g, &b, &a]),
-            w,
-            h,
-            JxlBitDepth::Uint8,
-            opts,
-        )
-        .unwrap();
+        let bytes =
+            encode_planes(Planes::U8(&[&r, &g, &b, &a]), w, h, BitDepth::Uint8, opts).unwrap();
         let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
         for i in 0..n {
             assert_eq!(planes[3][i], a[i]);
@@ -525,8 +496,7 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
 
     // 2-channel planar LA: hidden luma where a == 0 is preserved bit-exact at every quality.
     for opts in modes {
-        let bytes =
-            encode_jxl_planes(JxlPlanes::U8(&[&r, &a]), w, h, JxlBitDepth::Uint8, opts).unwrap();
+        let bytes = encode_planes(Planes::U8(&[&r, &a]), w, h, BitDepth::Uint8, opts).unwrap();
         let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
         for i in 0..n {
             assert_eq!(planes[1][i], a[i]);
@@ -539,7 +509,7 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
         }
     }
 
-    // Interleaved encode_jxl_rgba8 / encode_jxl_gray_alpha8 still zero hidden color under a == 0
+    // Interleaved encode_rgba8 / encode_gray_alpha8 still zero hidden color under a == 0
     // at both lossless and near-lossless qualities.
     let mut rgba = Vec::with_capacity(n * 4);
     let mut ga = Vec::with_capacity(n * 2);
@@ -547,8 +517,11 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
         rgba.extend_from_slice(&[r[i], g[i], b[i], a[i]]);
         ga.extend_from_slice(&[r[i], a[i]]);
     }
-    for (q, lossless) in [(None, true), (Some(85.0), false)] {
-        let bytes_rgba = encode_jxl_rgba8(&rgba, w, h, q, lossless).unwrap();
+    for opts in [
+        EncodeOptions::visual(),
+        EncodeOptions::visual().with_quality(85.0),
+    ] {
+        let bytes_rgba = encode_rgba8(&rgba, w, h, opts).unwrap();
         let (_, _, planes_rgba) = decode_metadata_and_u8_planes(&bytes_rgba);
         for i in 0..n {
             assert_eq!(planes_rgba[3][i], a[i]);
@@ -560,7 +533,7 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
             }
         }
 
-        let bytes_ga = encode_jxl_gray_alpha8(&ga, w, h, q, lossless).unwrap();
+        let bytes_ga = encode_gray_alpha8(&ga, w, h, opts).unwrap();
         let (_, _, planes_ga) = decode_metadata_and_u8_planes(&bytes_ga);
         for i in 0..n {
             assert_eq!(planes_ga[1][i], a[i]);
@@ -579,20 +552,20 @@ fn constant_nonzero_planes_and_4sym_prefix_tree_efficiency() {
         let n = (w * h) as usize;
         let zeros = vec![0u8; n];
         let forties = vec![42u8; n];
-        let b0 = encode_jxl_planes(
-            JxlPlanes::U8(&[&zeros]),
+        let b0 = encode_planes(
+            Planes::U8(&[&zeros]),
             w,
             h,
-            JxlBitDepth::Uint8,
-            JxlEncodeOptions::lossless(),
+            BitDepth::Uint8,
+            EncodeOptions::lossless(),
         )
         .unwrap();
-        let b42 = encode_jxl_planes(
-            JxlPlanes::U8(&[&forties]),
+        let b42 = encode_planes(
+            Planes::U8(&[&forties]),
             w,
             h,
-            JxlBitDepth::Uint8,
-            JxlEncodeOptions::lossless(),
+            BitDepth::Uint8,
+            EncodeOptions::lossless(),
         )
         .unwrap();
         assert!(

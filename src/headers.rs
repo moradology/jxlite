@@ -51,26 +51,26 @@ pub(super) fn wrap_jxl_level10_container(codestream: Vec<u8>) -> Vec<u8> {
     out
 }
 
-pub(super) fn write_bit_depth(bw: &mut LsbBitWriter, bd: JxlBitDepth) {
+pub(super) fn write_bit_depth(bw: &mut LsbBitWriter, bd: BitDepth) {
     match bd {
-        JxlBitDepth::Uint8 => {
+        BitDepth::Uint8 => {
             bw.write_bool(false);
             bw.write_u32(8, [(8, 0), (10, 0), (12, 0), (1, 6)]);
         }
-        JxlBitDepth::Uint12 => {
+        BitDepth::Uint12 => {
             bw.write_bool(false);
             bw.write_u32(12, [(8, 0), (10, 0), (12, 0), (1, 6)]);
         }
-        JxlBitDepth::Uint16 => {
+        BitDepth::Uint16 => {
             bw.write_bool(false);
             bw.write_u32(16, [(8, 0), (10, 0), (12, 0), (1, 6)]);
         }
-        JxlBitDepth::Float16 => {
+        BitDepth::Float16 => {
             bw.write_bool(true);
             bw.write_u32(16, [(32, 0), (16, 0), (24, 0), (1, 6)]);
             bw.write_bits(5 - 1, 4); // exp_bits = 5
         }
-        JxlBitDepth::Float32 => {
+        BitDepth::Float32 => {
             bw.write_bool(true);
             bw.write_u32(32, [(32, 0), (16, 0), (24, 0), (1, 6)]);
             bw.write_bits(8 - 1, 4); // exp_bits = 8
@@ -83,7 +83,7 @@ pub(super) fn write_image_header(
     bw: &mut LsbBitWriter,
     width: u32,
     height: u32,
-    bit_depth: JxlBitDepth,
+    bit_depth: BitDepth,
     modular_16bit_buffers: bool,
     is_gray: bool,
     num_extra: usize,
@@ -125,7 +125,7 @@ pub(super) fn write_image_header(
     bw.write_u32(num_extra as u32, [(0, 0), (1, 0), (2, 4), (1, 12)]);
     for ec_idx in 0..num_extra {
         let is_alpha_ch = has_alpha && ec_idx + 1 == num_extra;
-        if is_alpha_ch && bit_depth == JxlBitDepth::Uint8 {
+        if is_alpha_ch && bit_depth == BitDepth::Uint8 {
             // 1-bit default_alpha_channel = true -> unassociated 8-bit Alpha
             bw.write_bool(true);
         } else {

@@ -8,12 +8,12 @@ pub(super) fn encode_subimage(
     raw_channels: &[Vec<i32>],
     width: u32,
     height: u32,
-    bit_depth: JxlBitDepth,
+    bit_depth: BitDepth,
     color_channels: usize,
     has_alpha: bool,
     q_step: u32,
 ) {
-    let prequant_storage = (q_step > 1 && bit_depth == JxlBitDepth::Uint8).then(|| {
+    let prequant_storage = (q_step > 1 && bit_depth == BitDepth::Uint8).then(|| {
         prequantize_visual_u8_channels(
             raw_channels,
             width,
@@ -48,7 +48,7 @@ pub(super) fn encode_subimage(
                 samples: eff_channels[0].clone(),
             }]
         }
-    } else if bit_depth == JxlBitDepth::Uint8
+    } else if bit_depth == BitDepth::Uint8
         && matches!(eff_channels.len(), 3 | 4)
         && let Some((tr, pal_planes)) = try_multichannel_u8_palette(eff_channels, width, height)
     {
@@ -117,10 +117,10 @@ pub(super) fn encode_subimage(
 
     // Stage 3 & 4: Build MA tree tailored to the transformed planes.
     let (t_flat, t_edge) = match bit_depth {
-        JxlBitDepth::Uint8 => (2i32, 20i32),
-        JxlBitDepth::Uint12 => (16i32, 192i32),
-        JxlBitDepth::Uint16 | JxlBitDepth::Float16 => (32i32, 512i32),
-        JxlBitDepth::Float32 => (16i32, 1024i32),
+        BitDepth::Uint8 => (2i32, 20i32),
+        BitDepth::Uint12 => (16i32, 192i32),
+        BitDepth::Uint16 | BitDepth::Float16 => (32i32, 512i32),
+        BitDepth::Float32 => (16i32, 1024i32),
     };
 
     let root = if has_palette {
@@ -140,7 +140,7 @@ pub(super) fn encode_subimage(
         let ch0_tree = MaTreeNode::leaf(0, PredictorId::West, 1u32 << pal_tz);
         let ch1_tree = build_integer_channel_subtree(1, idx_pred, 1, idx_t1, idx_t2);
         build_channel_dispatch_tree(&[ch0_tree, ch1_tree])
-    } else if bit_depth == JxlBitDepth::Float32 {
+    } else if bit_depth == BitDepth::Float32 {
         let mut ch_trees = Vec::with_capacity(planes.len());
         for pl in &planes {
             if channel_is_constant(&pl.samples) {
@@ -188,7 +188,7 @@ pub(super) fn encode_subimage(
                 3u8
             };
 
-            let tz = if bit_depth == JxlBitDepth::Float16 {
+            let tz = if bit_depth == BitDepth::Float16 {
                 0
             } else {
                 channel_trailing_zeros(&pl.samples)
@@ -202,7 +202,7 @@ pub(super) fn encode_subimage(
                     t_flat,
                     t_edge,
                 ));
-            } else if bit_depth != JxlBitDepth::Float16
+            } else if bit_depth != BitDepth::Float16
                 && prefers_self_correcting(&pl.samples, pl.width, pl.height)
             {
                 ch_trees.push(build_integer_channel_subtree(
@@ -236,7 +236,7 @@ pub(super) fn encode_subimage(
     let local_samples = raw_samples.min(plane_samples);
     let node_limit = (1024 + local_samples).min(1 << 20) as usize;
     let root = if root.node_count() >= node_limit || root.max_depth() >= 2048 {
-        let shared = if !has_palette && bit_depth == JxlBitDepth::Float32 {
+        let shared = if !has_palette && bit_depth == BitDepth::Float32 {
             build_float32_channel_subtree(1, PredictorId::Gradient)
         } else if !has_palette {
             build_integer_channel_subtree(0, PredictorId::Gradient, 1, t_flat, t_edge)
