@@ -16,7 +16,7 @@ LIMITS = {0: 0, 1: 16, 75: 3, 85: 2, 100: 0}
 maxima = {}
 with tempfile.TemporaryDirectory() as work:
     subprocess.run(
-        ["cargo", "run", "--locked", "--example", "oracle", "--", work], check=True
+        ["cargo", "run", "--example", "oracle", "--", work], check=True
     )
     files = sorted(Path(work).glob("*.jxl"))
     assert len(files) == 216
