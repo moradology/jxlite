@@ -786,15 +786,19 @@ fn validate_dims_with_limit(
     num_channels: usize,
     max_alloc_bytes: usize,
 ) -> Result<usize, Error> {
-    let npix = validate_structural_dims(width, height, num_channels)?;
+    validate_structural_dims(width, height, num_channels)?;
+    let npix = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| Error::InvalidInput("JPEG-XL pixel count overflow".into()))?;
     check_alloc_limits(width, height, npix, num_channels, max_alloc_bytes)?;
     Ok(npix)
 }
 
 /// Structural limits only (non-zero, `<= 2^20` per side, `1..=259` channels); performs no
 /// buffer-size checks. Used directly by paths that never allocate pixel planes
-/// (e.g. [`encode_empty_rgba8`]). Returns the pixel count.
-fn validate_structural_dims(width: u32, height: u32, num_channels: usize) -> Result<usize, Error> {
+/// (e.g. [`encode_empty_rgba8`]). Performs no `usize` arithmetic, so it behaves identically on
+/// 32-bit and 64-bit targets.
+fn validate_structural_dims(width: u32, height: u32, num_channels: usize) -> Result<(), Error> {
     if width == 0 || height == 0 {
         return Err(Error::InvalidInput(
             "JPEG-XL dimensions must be non-zero".into(),
@@ -810,9 +814,7 @@ fn validate_structural_dims(width: u32, height: u32, num_channels: usize) -> Res
             "JPEG-XL channel count {num_channels} must be in 1..=259"
         )));
     }
-    (width as usize)
-        .checked_mul(height as usize)
-        .ok_or_else(|| Error::InvalidInput("JPEG-XL pixel count overflow".into()))
+    Ok(())
 }
 
 /// Rejects images whose working buffers could not be allocated under `max_alloc_bytes`, so that
