@@ -576,17 +576,15 @@ pub(super) fn write_decoder_inner_and_tokens(
 
         // Pass 1: alphabet counts per cluster
         for c in 0..num_clusters {
-            let mut active_syms: Vec<(u32, u16)> = counts[c][..=max_sym_per_cluster[c]]
+            let alpha_sz = if counts[c][..=max_sym_per_cluster[c]]
                 .iter()
-                .enumerate()
-                .filter_map(|(s, &cnt)| (cnt > 0).then_some((cnt, s as u16)))
-                .collect();
-            let alpha_sz =
-                if active_syms.is_empty() || (active_syms.len() == 1 && active_syms[0].1 == 0) {
-                    1u32
-                } else {
-                    u32::from(max_sym_per_cluster[c] as u16) + 1
-                };
+                .skip(1)
+                .all(|&cnt| cnt == 0)
+            {
+                1u32
+            } else {
+                u32::from(max_sym_per_cluster[c] as u16) + 1
+            };
             alphabet_sizes[c] = alpha_sz;
             if alpha_sz == 1 {
                 bw.write_bool(false);
@@ -597,7 +595,6 @@ pub(super) fn write_decoder_inner_and_tokens(
                 bw.write_bits(n, 4);
                 bw.write_bits(v - (1u32 << n), n);
             }
-            let _ = &mut active_syms;
         }
 
         // Pass 2: Simple Prefix histograms per cluster
