@@ -1,35 +1,47 @@
 # `jxlite`
 
-`jxlite` is a pure-Rust JPEG XL encoder for the Modular mode. It has no
-runtime dependencies. It writes lossless and near-lossless codestreams for 8-bit
-visual images (RGB, RGBA, gray, gray + alpha). It also writes bit-exact lossless
-codestreams for planar scientific rasters (`uint8`, `uint12`, `uint16`,
-`float16`, `float32`). It does not decode images. It does not implement VarDCT
-(lossy DCT) mode.
+Pure-Rust JPEG XL (Modular) encoder for **bit-exact scientific rasters**:
+`f32` (NaN and ±Inf preserved), `f16`, 12-bit and 16-bit integers, and
+multi-band imagery. MIT or Apache-2.0, zero dependencies, zero `unsafe`.
+
+Unlike general-purpose encoders such as `zune-jpegxl`, `jxlite` is built for
+data where every bit matters (elevation models, reflectance bands, nodata
+masks). It also encodes 8-bit visual tiles (RGB, RGBA, gray, gray + alpha),
+losslessly or near-lossless. It does not decode images and does not implement
+VarDCT (lossy DCT) mode.
 
 Extracted from [cogzilla](https://github.com/moradology/cogzilla).
+
+## Example
 
 ```rust
 use jxlite::{encode_planes, encode_rgb8, BitDepth, EncodeOptions, Planes};
 
-// Two RGB pixels, interleaved, encoded losslessly.
-let rgb = [255, 0, 0, 0, 255, 0];
-let codestream = encode_rgb8(&rgb, 2, 1, EncodeOptions::visual()).unwrap();
-assert_eq!(&codestream[..2], &[0xff, 0x0a]);
+fn main() -> Result<(), jxlite::Error> {
+    // An RGB tile: two interleaved pixels, encoded losslessly.
+    let rgb = [255, 0, 0, 0, 255, 0];
+    let tile = encode_rgb8(&rgb, 2, 1, EncodeOptions::visual())?;
+    assert_eq!(&tile[..2], &[0xff, 0x0a]); // bare codestream (`ff 0a`)
 
-// A single-band 2x2 float32 raster, encoded bit-exact.
-let band: [f32; 4] = [0.0, -1.5, f32::NAN, 1e30];
-let codestream = encode_planes(
-    Planes::F32(&[&band]),
-    2,
-    2,
-    BitDepth::Float32,
-    EncodeOptions::lossless(),
-)
-.unwrap();
-// 32-bit samples need Level 10, so the codestream is wrapped in a JXL container.
-assert_eq!(&codestream[4..8], b"JXL ");
+    // A single-band f32 elevation raster with NaN nodata, encoded bit-exact.
+    let elevation: [f32; 4] = [102.5, -3.25, f32::NAN, 8848.0];
+    let jxl = encode_planes(
+        Planes::F32(&[&elevation]),
+        2,
+        2,
+        BitDepth::Float32,
+        EncodeOptions::lossless(),
+    )?;
+    // 32-bit samples need Level 10, so the output is an ISOBMFF container.
+    assert_eq!(&jxl[..4], &[0x00, 0x00, 0x00, 0x0c]);
+    assert_eq!(&jxl[4..8], b"JXL ");
+    Ok(())
+}
 ```
+
+Outputs for `Uint8` are bare codestreams starting with `ff 0a`. Other bit
+depths (and very large images) are wrapped in a Level 10 ISOBMFF container
+starting with `00 00 00 0c`.
 
 ## API
 
@@ -52,7 +64,9 @@ assert_eq!(&codestream[4..8], b"JXL ");
 | `F32` | `Float32` | any `f32`, including NaN and ±Inf, bit-exact |
 
 Signed integer samples are not supported. Use `AlphaMode` to control how
-channels map to gray, RGB, alpha and extra channels.
+channels map to gray, RGB, alpha and extra channels. With three or more bands
+and no alpha, the first three bands are tagged as sRGB and the rest are
+written as generic extra channels.
 
 The `*8` interleaved functions zero the color of fully transparent pixels
 (`a == 0`). They drop the alpha channel when every pixel is opaque.
@@ -62,7 +76,7 @@ The `*8` interleaved functions zero the color of fully transparent pixels
 
 | | |
 | --- | --- |
-| Dependencies | none (`jxl-oxide` and `proptest` are dev-only) |
+| Dependencies | none (`jxl-oxide` is dev-only) |
 | Unsafe code | none (`#![forbid(unsafe_code)]`) |
 | Cargo features | none |
 | `std` | required |
@@ -90,13 +104,6 @@ uv run --no-project --python 3.12 oracle/check.py
 Scientific samples and alpha must be bit-exact. Fully transparent pixels must
 have zero color. Maximum per-channel errors for lossless and qualities 1, 75,
 85 and 100 are 0, 16, 3, 2 and 0.
-
-## Releasing
-
-Run the [oracle workflow](https://github.com/moradology/jxlite/actions/workflows/oracle.yml)
-on the release commit before tagging. The **Verify release candidate** job must
-pass on that commit and on its `v*` tag. That job checks the oracle result and
-runs `cargo publish --dry-run`. It does not publish.
 
 ## License
 
