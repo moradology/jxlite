@@ -185,6 +185,34 @@ pub(super) fn pick_best_integer_config(values: &[u32]) -> IntegerConfig {
     best_cfg
 }
 
+/// One LZ77 decision in [`encode_data_entropy_stream`]: a literal residual or a back-reference.
+enum LzOp {
+    Lit {
+        cluster: u8,
+        val: u32,
+    },
+    Copy {
+        cluster: u8,
+        len: u32,
+        dist_sym: u32,
+    },
+}
+
+/// Bytes per element of the largest per-sample working buffer built while entropy-coding one
+/// group's residual sequence: the `Vec<(u8, u32)>` sequence itself, the LZ77 `Vec<LzOp>` (one op
+/// reserved per sample) and the `Vec<EncodedToken>` (at most one token per sample).
+pub(crate) const MAX_SEQ_ELEM_SIZE: usize = {
+    let lz = core::mem::size_of::<LzOp>();
+    let seq = core::mem::size_of::<(u8, u32)>();
+    let tok = core::mem::size_of::<EncodedToken>();
+    let m = if lz > seq { lz } else { seq };
+    if m > tok { m } else { tok }
+};
+
+/// `size_of::<LzOp>()`, exposed so allocation guards stay in sync with the real layout.
+pub(crate) const LZ_OP_SIZE: usize = core::mem::size_of::<LzOp>();
+const _: () = assert!(MAX_SEQ_ELEM_SIZE >= LZ_OP_SIZE);
+
 #[derive(Clone, Copy)]
 pub(super) struct EncodedToken {
     pub(super) cluster: u8,
@@ -326,18 +354,6 @@ pub(super) fn encode_data_entropy_stream(
         }
         probe_saved >= 8
     };
-
-    enum LzOp {
-        Lit {
-            cluster: u8,
-            val: u32,
-        },
-        Copy {
-            cluster: u8,
-            len: u32,
-            dist_sym: u32,
-        },
-    }
 
     let mut match_saved_items = 0usize;
     let mut match_count = 0usize;

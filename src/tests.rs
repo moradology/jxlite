@@ -623,7 +623,8 @@ fn validate_dims_rejects_widened_i32_overflow_on_32bit() {
 
 #[test]
 fn validate_dims_exact_allocation_boundary() {
-    let (w, h) = (23_200u32, 23_200u32);
+    // Every product stays below 2^31 so this also runs on 32-bit targets.
+    let (w, h) = (8_000u32, 8_000u32);
     let npix = (w as usize) * (h as usize);
     for channels in [1usize, 2, 4] {
         let exact = npix * channels * size_of::<i32>();
@@ -637,11 +638,35 @@ fn validate_dims_exact_allocation_boundary() {
 
 #[test]
 fn validate_dims_rejects_group_residual_seq_overflow_on_32bit() {
-    // A single 1024x1024 group buffers every sample as (u8, u32) = 8 bytes, plus one possible
-    // palette meta-channel: (254 + 1) * 2^20 * 8 < 2^31 but (255 + 1) * 2^20 * 8 == 2^31.
-    assert!(validate_dims_with_limit(1024, 1024, 254, WASM32_MAX_ALLOC).is_ok());
-    assert!(validate_dims_with_limit(1024, 1024, 255, WASM32_MAX_ALLOC).is_err());
+    // A 1024x1024 group buffers MAX_SEQ_ELEM_SIZE bytes per sample (LzOp is the widest) for
+    // every channel; with no palette (171 channels): 171 * 2^20 * 12 > i32::MAX.
+    assert_eq!(LZ_OP_SIZE, 12);
+    assert_eq!(MAX_SEQ_ELEM_SIZE, LZ_OP_SIZE);
+    assert!(validate_dims_with_limit(1024, 1024, 170, WASM32_MAX_ALLOC).is_ok());
+    assert!(validate_dims_with_limit(1024, 1024, 171, WASM32_MAX_ALLOC).is_err());
     assert!(validate_dims_with_limit(1024, 1024, 259, WASM32_MAX_ALLOC).is_err());
+    // Exact boundary, with and without the palette meta-channel.
+    let group = 1024 * 1024 * LZ_OP_SIZE;
+    assert!(validate_dims_with_limit(1024, 1024, 5, 5 * group).is_ok());
+    assert!(validate_dims_with_limit(1024, 1024, 5, 5 * group - 1).is_err());
+    assert!(validate_dims_with_limit(1024, 1024, 4, 5 * group).is_ok());
+    assert!(validate_dims_with_limit(1024, 1024, 4, 5 * group - 1).is_err());
+    // Small images are bounded by their real group size, not GROUP_DIM^2.
+    assert!(validate_dims_with_limit(16, 16, 259, 259 * 256 * LZ_OP_SIZE).is_ok());
+}
+
+#[test]
+fn encode_empty_rgba8_skips_allocation_guard() {
+    // Constant-size empty frame: must not be rejected by the pixel-buffer allocation check.
+    assert_eq!(
+        validate_structural_dims(16_384, 16_384, 4),
+        Ok(16_384 * 16_384)
+    );
+    assert!(validate_dims_with_limit(16_384, 16_384, 4, WASM32_MAX_ALLOC).is_err());
+    let bytes = encode_empty_rgba8(16_384, 16_384).expect("empty frame encodes");
+    assert!(!bytes.is_empty());
+    assert!(encode_empty_rgba8(0, 1).is_err());
+    assert!(encode_empty_rgba8((1 << 20) + 1, 1).is_err());
 }
 
 #[test]
@@ -650,15 +675,18 @@ fn validate_dims_host_isize_max_boundaries() {
         validate_dims(23_200, 23_200, 1),
         validate_dims_with_limit(23_200, 23_200, 1, isize::MAX as usize)
     );
-    #[cfg(target_pointer_width = "64")]
-    {
-        // Encoder max dims * max channels fits comfortably below isize::MAX on 64-bit hosts.
-        assert_eq!(validate_dims(1 << 20, 1 << 20, 259), Ok(1 << 40));
-        assert_eq!(validate_dims(23_200, 23_200, 4), Ok(23_200 * 23_200));
-    }
     #[cfg(target_pointer_width = "32")]
     assert!(validate_dims(23_200, 23_200, 1).is_err());
-    // Multiplication overflow at the ceiling never panics.
+    assert!(validate_dims_with_limit(1024, 1024, 4, 0).is_err());
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn validate_dims_host_64bit_max_dims() {
+    // Encoder max dims * max channels fits comfortably below isize::MAX on 64-bit hosts.
+    assert_eq!(validate_dims(1 << 20, 1 << 20, 259), Ok(1 << 40));
+    assert_eq!(validate_dims(23_200, 23_200, 4), Ok(23_200 * 23_200));
+    // Multiplication at the ceiling never panics.
     assert!(validate_dims_with_limit(1 << 20, 1 << 20, 259, usize::MAX).is_ok());
     assert!(validate_dims_with_limit(1 << 20, 1 << 20, 259, 0).is_err());
 }

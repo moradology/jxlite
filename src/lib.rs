@@ -354,7 +354,7 @@ pub fn encode_rgba8(
 /// Encode a constant all-zero transparent `width x height` RGBA8 JPEG-XL image without allocating
 /// pixel or residual buffers (`O(1)` memory for single-group tiles, `O(num_groups)` TOC for multi-group).
 pub fn encode_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error> {
-    let _ = validate_dims(width, height, 4)?;
+    validate_structural_dims(width, height, 4)?;
     let bit_depth = BitDepth::Uint8;
     let is_gray = false;
     let num_extra = 1usize;
@@ -772,26 +772,29 @@ fn encode_planar_i32(
     }
 }
 
+/// Structural and allocation validation for paths that widen pixels into planar `i32` buffers
+/// and entropy-code residuals. Returns the pixel count.
 fn validate_dims(width: u32, height: u32, num_channels: usize) -> Result<usize, Error> {
     validate_dims_with_limit(width, height, num_channels, isize::MAX as usize)
 }
 
 /// [`validate_dims`] against an explicit allocation ceiling `max_alloc_bytes` (`isize::MAX` on
 /// the host; tests pass `i32::MAX` to model 32-bit/wasm32 targets).
-///
-/// Rejects images whose working buffers could not be allocated on this target, so that
-/// encoding returns `Err` rather than panicking with "capacity overflow":
-///
-/// - the widened planar `i32` channels (`npix * num_channels * size_of::<i32>()`), and
-/// - the per-group packed residual sequence in `encode_subimage` (`Vec<(u8, u32)>` holding
-///   every sample of a group of at most `GROUP_DIM^2` pixels, plus one possible palette
-///   meta-channel).
 fn validate_dims_with_limit(
     width: u32,
     height: u32,
     num_channels: usize,
     max_alloc_bytes: usize,
 ) -> Result<usize, Error> {
+    let npix = validate_structural_dims(width, height, num_channels)?;
+    check_alloc_limits(width, height, npix, num_channels, max_alloc_bytes)?;
+    Ok(npix)
+}
+
+/// Structural limits only (non-zero, `<= 2^20` per side, `1..=259` channels); performs no
+/// buffer-size checks. Used directly by paths that never allocate pixel planes
+/// (e.g. [`encode_empty_rgba8`]). Returns the pixel count.
+fn validate_structural_dims(width: u32, height: u32, num_channels: usize) -> Result<usize, Error> {
     if width == 0 || height == 0 {
         return Err(Error::InvalidInput(
             "JPEG-XL dimensions must be non-zero".into(),
@@ -807,25 +810,45 @@ fn validate_dims_with_limit(
             "JPEG-XL channel count {num_channels} must be in 1..=259"
         )));
     }
-    let npix = (width as usize)
+    (width as usize)
         .checked_mul(height as usize)
-        .ok_or_else(|| Error::InvalidInput("JPEG-XL pixel count overflow".into()))?;
-    let fits = |count: usize, elem_size: usize, planes: usize| {
+        .ok_or_else(|| Error::InvalidInput("JPEG-XL pixel count overflow".into()))
+}
+
+/// Rejects images whose working buffers could not be allocated under `max_alloc_bytes`, so that
+/// encoding returns `Err` rather than panicking with "capacity overflow":
+///
+/// - the widened planar `i32` channels (`npix * num_channels * size_of::<i32>()`; this also
+///   bounds every individual per-channel `Vec<i32>` since `num_channels >= 1`), and
+/// - the per-group, per-sample buffers (`Vec<(u8, u32)>` residual sequence in `encode_subimage`,
+///   `Vec<LzOp>` and `Vec<EncodedToken>` in the entropy coder), sized for the largest group
+///   (`min(width, GROUP_DIM) * min(height, GROUP_DIM)` pixels) times every channel, plus one
+///   palette meta-channel when a palette transform can apply (1, 3 or 4 channels).
+fn check_alloc_limits(
+    width: u32,
+    height: u32,
+    npix: usize,
+    num_channels: usize,
+    max_alloc_bytes: usize,
+) -> Result<(), Error> {
+    let fits = |count: usize, planes: usize, elem_size: usize| {
         count
             .checked_mul(planes)
             .and_then(|n| n.checked_mul(elem_size))
             .is_some_and(|bytes| bytes <= max_alloc_bytes)
     };
-    let group_npix = npix.min((GROUP_DIM as usize) * (GROUP_DIM as usize));
-    if !fits(npix, size_of::<i32>(), num_channels)
-        || !fits(group_npix, size_of::<(u8, u32)>(), num_channels + 1)
+    let group_npix = (width.min(GROUP_DIM) as usize) * (height.min(GROUP_DIM) as usize);
+    let group_planes = num_channels + usize::from(matches!(num_channels, 1 | 3 | 4));
+    if fits(npix, num_channels, size_of::<i32>())
+        && fits(group_npix, group_planes, MAX_SEQ_ELEM_SIZE)
     {
-        return Err(Error::InvalidInput(format!(
+        Ok(())
+    } else {
+        Err(Error::InvalidInput(format!(
             "JPEG-XL image {width}x{height}x{num_channels} exceeds the maximum allocation size \
              on this target"
-        )));
+        )))
     }
-    Ok(npix)
 }
 
 #[cfg(test)]
