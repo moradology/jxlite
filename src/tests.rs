@@ -658,10 +658,9 @@ fn validate_dims_rejects_group_residual_seq_overflow_on_32bit() {
 #[test]
 fn encode_empty_rgba8_skips_allocation_guard() {
     // Constant-size empty frame: must not be rejected by the pixel-buffer allocation check.
-    assert_eq!(
-        validate_structural_dims(16_384, 16_384, 4),
-        Ok(16_384 * 16_384)
-    );
+    assert_eq!(validate_structural_dims(16_384, 16_384, 4), Ok(()));
+    // Independent of pointer width: no usize pixel-count product.
+    assert_eq!(validate_structural_dims(1 << 20, 1 << 20, 4), Ok(()));
     assert!(validate_dims_with_limit(16_384, 16_384, 4, WASM32_MAX_ALLOC).is_err());
     let bytes = encode_empty_rgba8(16_384, 16_384).expect("empty frame encodes");
     assert!(!bytes.is_empty());
