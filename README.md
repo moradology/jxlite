@@ -108,14 +108,21 @@ have zero color. Maximum per-channel errors for lossless and qualities 1, 75,
 
 ## Verification
 
-Lean 4 proves that the YCoCg-R color transform recovers every integer RGB
-triple and stays within signed 32-bit limits for 8-bit and 16-bit inputs.
-It also proves that HybridUint preserves each value and fits its extra bits
-in the stated width, that an rANS step with valid tables is reversible and
-keeps the state in range, and that writes of up to 32 bits fit the bit buffer.
+The [handwritten Lean 4 models](proofs/lean/) prove the following properties.
 
-These [standalone mathematical models](proofs/lean/) are written by hand.
-They are not mechanically extracted from Rust.
+- YCoCg-R recovers every integer RGB triple. Forward intermediates fit in
+  signed 32 bits for unsigned 8- and 16-bit inputs.
+- HybridUint round-trips and its extra bits fit their stated width. For all
+  `u32` inputs, the 14 modeled whitelist configurations produce tokens below
+  the LZ77 threshold of 224.
+- Given a normalized state, a valid frequency interval and an alias bijection,
+  one rANS renormalization and encoding step keeps the state in range.
+  Decoding and refilling any emitted word recovers the original state.
+- With fewer than eight bits pending, a write of up to 32 bits needs at most
+  39 bits of accumulator capacity.
+
+The proofs exclude alias-table construction and the histogram normalization
+loop. The models are written by hand without mechanical extraction from Rust.
 
 ## License
 

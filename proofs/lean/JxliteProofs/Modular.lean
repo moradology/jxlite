@@ -24,7 +24,7 @@ theorem ycocgr_roundtrip (r g b : Int) :
   simp only [inverse_ycocgr_pixel, forward_ycocgr_pixel, Prod.mk.injEq]
   omega
 
-def inside_i32 (x : Int) : Prop := -2147483648 < x ∧ x < 2147483647
+def inside_i32 (x : Int) : Prop := -2147483648 ≤ x ∧ x ≤ 2147483647
 
 def intermediates_safe (r g b : Int) : Prop :=
   let (y, co, cg) := forward_ycocgr_pixel r g b
@@ -86,9 +86,9 @@ theorem hybrid_extra_fits (c : IntegerConfig) (v : Nat) :
     let code := encode_hybrid_uint c v
     code.2.1 < 2 ^ code.2.2 := by
   by_cases h : v < c.split
-  · rw [encode_hybrid_uint, if_pos h]
+  · rw [encode_hybrid_uint, ite_eq_left h]
     exact Nat.two_pow_pos 0
-  · rw [encode_hybrid_uint, if_neg h]
+  · rw [encode_hybrid_uint, ite_eq_right h]
     exact Nat.mod_lt _ (Nat.two_pow_pos _)
 
 private theorem leading_one (v l n m : Nat) (hv : v ≠ 0)
@@ -134,16 +134,68 @@ theorem hybrid_roundtrip (c : IntegerConfig) (v : Nat) :
   have hl : v % L < L := Nat.mod_lt _ (Nat.two_pow_pos _)
   have hm : x % M < M := Nat.mod_lt _ (Nat.two_pow_pos _)
   have htoken : encode_hybrid_uint c v = (c.split + packed, v / L % N, n) := by
-    rw [encode_hybrid_uint, if_neg h]
+    rw [encode_hybrid_uint, ite_eq_right h]
   have low_fields : packed / L = upper ∧ packed % L = v % L := unpack upper hl
   have high_fields : upper / M = v.log2 - c.split_exponent ∧ upper % M = x % M :=
     unpack (v.log2 - c.split_exponent) hm
   rw [htoken]
-  simp only [decode_hybrid_uint, if_neg (show ¬ c.split + packed < c.split by omega),
+  simp only [decode_hybrid_uint, ite_eq_right (show ¬ c.split + packed < c.split by omega),
     Nat.add_sub_cancel_left]
   rw [low_fields.1, low_fields.2, high_fields.1, high_fields.2, Nat.add_sub_of_le hs, htop]
   change L * (N * (v / L / N) + v / L % N) + v % L = v
   rw [Nat.div_add_mod, Nat.div_add_mod]
+
+-- Mirrors SAFE_INT_CONFIGS in src/entropy.rs. Each constructor checks the widths.
+def safeIntConfigs : List IntegerConfig :=
+  [⟨0, 0, 0, by decide⟩,
+   ⟨2, 0, 0, by decide⟩,
+   ⟨3, 1, 0, by decide⟩,
+   ⟨4, 1, 0, by decide⟩,
+   ⟨4, 2, 0, by decide⟩,
+   ⟨4, 1, 1, by decide⟩,
+   ⟨5, 1, 0, by decide⟩,
+   ⟨5, 1, 1, by decide⟩,
+   ⟨5, 2, 0, by decide⟩,
+   ⟨6, 1, 0, by decide⟩,
+   ⟨6, 1, 1, by decide⟩,
+   ⟨6, 2, 0, by decide⟩,
+   ⟨7, 0, 0, by decide⟩,
+   ⟨7, 1, 0, by decide⟩]
+
+-- Appending a digit below radix d to a prefix below limit.
+private theorem append_lt {d x r limit : Nat} (hx : x < limit) (hr : r < d) :
+    d * x + r < d * limit := by
+  have h := Nat.mul_le_mul_left d (Nat.succ_le_of_lt hx)
+  rw [Nat.mul_succ] at h
+  omega
+
+-- A u32 has exponent at most 31. Bound each packed field separately,
+-- then check the exclusive upper bound against LZ77_MIN_SYMBOL.
+theorem hybrid_whitelist_safe (c : IntegerConfig) (hc : c ∈ safeIntConfigs)
+    (v : Nat) (hv : v < 2 ^ 32) :
+    c.msb_in_token + c.lsb_in_token ≤ c.split_exponent ∧
+    (encode_hybrid_uint c v).1 < 224 := by
+  have limits : ∀ a ∈ safeIntConfigs,
+      a.split + 2 ^ a.lsb_in_token * (2 ^ a.msb_in_token * (31 - a.split_exponent + 1)) ≤ 224 :=
+    by decide
+  have bound := limits c hc
+  refine ⟨c.valid, ?_⟩
+  unfold encode_hybrid_uint
+  split
+  · change v < 224
+    omega
+  · have he : v.log2 ≤ 31 := by
+      by_cases hz : v = 0
+      · subst v
+        decide
+      · have hp := Nat.lt_of_le_of_lt (Nat.log2_self_le hz) hv
+        have := (Nat.pow_lt_pow_iff_right (by decide : 1 < 2)).mp hp
+        omega
+    refine Nat.lt_of_lt_of_le ?_ bound
+    refine Nat.add_lt_add_left ?_ c.split
+    refine append_lt ?_ (Nat.mod_lt _ (Nat.two_pow_pos _))
+    refine append_lt ?_ (Nat.mod_lt _ (Nat.two_pow_pos _))
+    omega
 
 /-! rANS. The logical slot is contiguous. Rust's inv_alias maps that slot
 to a physical 12-bit index before it is appended to the quotient. -/
@@ -153,7 +205,7 @@ def ANS_TAB_SIZE : Nat := 4096
 theorem table_size : ANS_TAB_SIZE = 2 ^ 12 := by decide
 
 def ans_encode (freq cum s : Nat) : Nat :=
-  s / freq * ANS_TAB_SIZE + cum + s % freq
+  s / freq * ANS_TAB_SIZE + (cum + s % freq)
 
 def ans_decode (freq cum encoded : Nat) : Nat :=
   encoded / ANS_TAB_SIZE * freq + (encoded % ANS_TAB_SIZE - cum)
@@ -167,7 +219,7 @@ theorem ans_roundtrip (freq cum s : Nat) (hf : 0 < freq)
   have hi : cum + s % freq < ANS_TAB_SIZE := by omega
   obtain ⟨hq, hm⟩ := unpack (s / freq) hi
   simp only [ans_decode, ans_encode]
-  rw [Nat.add_assoc (s / freq * ANS_TAB_SIZE), Nat.mul_comm (s / freq) ANS_TAB_SIZE,
+  rw [Nat.mul_comm (s / freq) ANS_TAB_SIZE,
     hq, hm, Nat.add_sub_cancel_left, Nat.mul_comm (s / freq) freq, Nat.div_add_mod]
   omega
 
@@ -216,6 +268,44 @@ theorem ans_state_bounds (freq s idx : Nat) (hf : 0 < freq) (hf' : freq ≤ ANS_
   have hq' := (Nat.div_lt_iff_lt_mul hf).mpr hhi
   unfold ANS_TAB_SIZE at hi ⊢
   omega
+
+-- Decode first, then read the emitted low word exactly when the
+-- decoded state falls below the normalization interval.
+def refill (decoded w : Nat) : Nat :=
+  if decoded < 65536 then decoded * 65536 + w else decoded
+
+theorem ans_alias_renorm_encode_roundtrip (invAlias slotOf : Nat → Nat)
+    (hmap : ∀ i, i < ANS_TAB_SIZE → invAlias i < ANS_TAB_SIZE ∧ slotOf (invAlias i) = i)
+    (freq cum s : Nat) (hf : 0 < freq) (hc : cum + freq ≤ ANS_TAB_SIZE)
+    (hs : 2 ^ 16 ≤ s) (hs' : s < 2 ^ 32) :
+    let w := s % 65536
+    let t := ans_alias_encode invAlias freq cum (renorm freq s)
+    let decoded := t / ANS_TAB_SIZE * freq + (slotOf (t % ANS_TAB_SIZE) - cum)
+    2 ^ 16 ≤ t ∧ t < 2 ^ 32 ∧ refill decoded w = s := by
+  have hf' : freq ≤ ANS_TAB_SIZE := by omega
+  have hr := Nat.mod_lt (renorm freq s) hf
+  have hi := (hmap (cum + renorm freq s % freq) (by omega)).1
+  obtain ⟨_, hlo, hhi⟩ := ans_state_bounds freq s _ hf hf' hs hs' hi
+  refine ⟨hlo, hhi, ?_⟩
+  have hdecode := ans_alias_roundtrip invAlias slotOf hmap freq cum (renorm freq s) hf hc
+  obtain ⟨_, _, _, hread, hword⟩ := renorm_bounds freq s hf hf' hs hs'
+  refine Eq.trans (congrArg (fun d => refill d (s % 65536)) hdecode) ?_
+  change refill (renorm freq s) (s % 65536) = s
+  unfold refill
+  split
+  · rename_i h
+    exact (hword (hread.mp h)).2
+  · rename_i h
+    unfold renorm
+    rw [ite_eq_right (mt hread.mpr h)]
+
+-- Contiguous slots are the identity alias permutation.
+theorem ans_renorm_encode_roundtrip (freq cum s : Nat) (hf : 0 < freq)
+    (hc : cum + freq ≤ ANS_TAB_SIZE) (hs : 2 ^ 16 ≤ s) (hs' : s < 2 ^ 32) :
+    let w := s % 65536
+    let t := ans_encode freq cum (renorm freq s)
+    2 ^ 16 ≤ t ∧ t < 2 ^ 32 ∧ refill (ans_decode freq cum t) w = s := by
+  exact ans_alias_renorm_encode_roundtrip id id (fun _ hi => ⟨hi, rfl⟩) freq cum s hf hc hs hs'
 
 /-! LsbBitWriter. Each loop iteration consumes eight bits. The quotient
 counts the flushed bytes, and the remainder counts the pending bits. -/
