@@ -359,74 +359,7 @@ pub fn encode_rgba8(
 /// pixel or residual buffers (`O(1)` memory for single-group tiles, `O(num_groups)` TOC for multi-group).
 pub fn encode_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error> {
     validate_structural_dims(width, height, 4)?;
-    let bit_depth = BitDepth::Uint8;
-    let is_gray = false;
-    let num_extra = 1usize;
-    let has_alpha = true;
-
-    let mut bw = LsbBitWriter::with_capacity(256);
-    write_image_header(
-        &mut bw, width, height, bit_depth, true, is_gray, num_extra, has_alpha,
-    );
-    bw.zero_pad_to_byte();
-    write_frame_header(&mut bw, num_extra);
-
-    if width <= GROUP_DIM && height <= GROUP_DIM {
-        let mut lf_bw = LsbBitWriter::with_capacity(32);
-        lf_bw.write_bool(true); // LfChannelDequantization: all_default = true
-        lf_bw.write_bool(false); // GlobalModular: has_global_tree = false
-        write_modular_header(&mut lf_bw, &[]);
-        write_trivial_zero_ma_config(&mut lf_bw);
-        let section_bytes = lf_bw.finish();
-
-        bw.write_bool(false); // permutated_toc = false
-        bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, section_bytes.len())?;
-        bw.zero_pad_to_byte();
-        bw.append_aligned_bytes(&section_bytes);
-    } else {
-        let groups_x = width.div_ceil(GROUP_DIM);
-        let groups_y = height.div_ceil(GROUP_DIM);
-        let num_groups = groups_x * groups_y;
-        let lf_group_dim = GROUP_DIM * 8;
-        let num_lf_groups = width.div_ceil(lf_group_dim) * height.div_ceil(lf_group_dim);
-
-        let mut lf_global_bw = LsbBitWriter::with_capacity(32);
-        lf_global_bw.write_bool(true);
-        lf_global_bw.write_bool(false);
-        write_modular_header(&mut lf_global_bw, &[]);
-        write_trivial_zero_ma_config(&mut lf_global_bw);
-        let lf_global_bytes = lf_global_bw.finish();
-
-        let mut zero_grp_bw = LsbBitWriter::with_capacity(32);
-        write_modular_header(&mut zero_grp_bw, &[]);
-        write_trivial_zero_ma_config(&mut zero_grp_bw);
-        let zero_grp_bytes = zero_grp_bw.finish();
-
-        bw.write_bool(false); // permutated_toc = false
-        bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, lf_global_bytes.len())?;
-        for _ in 0..num_lf_groups {
-            write_toc_size(&mut bw, 0)?;
-        }
-        write_toc_size(&mut bw, 0)?; // HfGlobal
-        for _ in 0..num_groups {
-            write_toc_size(&mut bw, zero_grp_bytes.len())?;
-        }
-        bw.zero_pad_to_byte();
-
-        bw.append_aligned_bytes(&lf_global_bytes);
-        for _ in 0..num_groups {
-            bw.append_aligned_bytes(&zero_grp_bytes);
-        }
-    }
-
-    let codestream = bw.finish();
-    if requires_level10_container(width, height, true, num_extra) {
-        Ok(wrap_jxl_level10_container(codestream))
-    } else {
-        Ok(codestream)
-    }
+    assemble_frame(width, height, FrameSource::EmptyRgba8)
 }
 
 /// Encode an 8-bit RGB buffer (`width * height * 3` bytes, interleaved) as JPEG-XL.
@@ -647,7 +580,36 @@ fn encode_planar_i32(
         }
     }
 
-    let num_channels = channels.len();
+    assemble_frame(
+        width,
+        height,
+        FrameSource::Planar {
+            channels,
+            bit_depth,
+            options,
+        },
+    )
+}
+
+enum FrameSource<'a> {
+    EmptyRgba8,
+    Planar {
+        channels: &'a [Vec<i32>],
+        bit_depth: BitDepth,
+        options: EncodeOptions,
+    },
+}
+
+fn assemble_frame(width: u32, height: u32, source: FrameSource<'_>) -> Result<Vec<u8>, Error> {
+    let (channels, num_channels, bit_depth, options) = match source {
+        FrameSource::EmptyRgba8 => (None, 4, BitDepth::Uint8, EncodeOptions::visual()),
+        FrameSource::Planar {
+            channels,
+            bit_depth,
+            options,
+        } => (Some(channels), channels.len(), bit_depth, options),
+    };
+    let reserve = channels.map_or(0, |planes| planes[0].len().min(65_536));
     let (is_gray, has_alpha) = options.alpha.resolve(num_channels)?;
     let color_channels = if is_gray { 1usize } else { 3usize };
     let num_extra = num_channels - color_channels;
@@ -657,7 +619,7 @@ fn encode_planar_i32(
     // YCoCg-R in -255..=255, and palette sizes <= 256 < 16384).
     let modular_16bit_buffers = bit_depth == BitDepth::Uint8;
 
-    let mut bw = LsbBitWriter::with_capacity(npix.min(65_536) + 256);
+    let mut bw = LsbBitWriter::with_capacity(reserve + 256);
     write_image_header(
         &mut bw,
         width,
@@ -673,13 +635,21 @@ fn encode_planar_i32(
     bw.zero_pad_to_byte();
     write_frame_header(&mut bw, num_extra);
 
-    let single_group = width <= GROUP_DIM && height <= GROUP_DIM;
-    if single_group {
-        let mut lf_bw = LsbBitWriter::with_capacity(npix.min(65_536) + 128);
-        // LfChannelDequantization: all_default = true (1 bit)
-        lf_bw.write_bool(true);
-        // GlobalModular: has_global_tree = false (1 bit)
-        lf_bw.write_bool(false);
+    let groups_x = width.div_ceil(GROUP_DIM);
+    let groups_y = height.div_ceil(GROUP_DIM);
+    let num_groups = (groups_x * groups_y) as usize;
+    let single_group = num_groups == 1;
+
+    // Single-group frames carry the subimage inside LfGlobal. Otherwise
+    // the global Modular stream is empty and pass groups carry the pixels.
+    let mut lf_bw = LsbBitWriter::with_capacity(if single_group && channels.is_some() {
+        reserve + 128
+    } else {
+        32
+    });
+    lf_bw.write_bool(true); // LfChannelDequantization all_default
+    lf_bw.write_bool(false); // GlobalModular has_global_tree
+    if let Some(channels) = channels.filter(|_| single_group) {
         encode_subimage(
             &mut lf_bw,
             channels,
@@ -690,32 +660,20 @@ fn encode_planar_i32(
             has_alpha,
             q_step,
         );
-        let section_bytes = lf_bw.finish();
-
-        // Single-entry TOC: permutated_toc = false
-        bw.write_bool(false);
-        bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, section_bytes.len())?;
-        bw.zero_pad_to_byte();
-        bw.append_aligned_bytes(&section_bytes);
     } else {
-        let groups_x = width.div_ceil(GROUP_DIM);
-        let groups_y = height.div_ceil(GROUP_DIM);
-        let num_groups = groups_x * groups_y;
-        let lf_group_dim = GROUP_DIM * 8;
-        let num_lf_groups = width.div_ceil(lf_group_dim) * height.div_ceil(lf_group_dim);
+        write_modular_header(&mut lf_bw, &[]);
+        write_trivial_zero_ma_config(&mut lf_bw);
+    }
+    let lf_global = lf_bw.finish();
 
-        // LfGlobal section: LfChannelDequantization(all_default=true) + GlobalModular(no global
-        // tree, ModularHeader with 0 transforms, dummy 1-leaf Prefix MaConfig whose empty stream
-        // consumes 0 bits on begin()+finalize()).
-        let mut lf_global_bw = LsbBitWriter::with_capacity(32);
-        lf_global_bw.write_bool(true); // LfChannelDequantization all_default
-        lf_global_bw.write_bool(false); // GlobalModular has_global_tree = false
-        write_modular_header(&mut lf_global_bw, &[]);
-        write_trivial_zero_ma_config(&mut lf_global_bw);
-        let lf_global_bytes = lf_global_bw.finish();
-
-        let mut pass_sections = Vec::with_capacity(num_groups as usize);
+    enum PassSections {
+        Individual(Vec<Vec<u8>>),
+        Repeated(Vec<u8>),
+    }
+    let sections = if single_group {
+        PassSections::Individual(Vec::new())
+    } else if let Some(channels) = channels {
+        let mut pass_sections = Vec::with_capacity(num_groups);
         for gy in 0..groups_y {
             let y0 = gy * GROUP_DIM;
             let gh = (height - y0).min(GROUP_DIM);
@@ -749,23 +707,37 @@ fn encode_planar_i32(
             }
         }
 
-        // Multi-entry TOC: [LfGlobal, LfGroup * num_lf_groups, HfGlobal, PassGroup * num_groups]
-        bw.write_bool(false); // permutated_toc = false
-        bw.zero_pad_to_byte();
-        write_toc_size(&mut bw, lf_global_bytes.len())?;
+        PassSections::Individual(pass_sections)
+    } else {
+        let mut zero = LsbBitWriter::with_capacity(32);
+        write_modular_header(&mut zero, &[]);
+        write_trivial_zero_ma_config(&mut zero);
+        PassSections::Repeated(zero.finish())
+    };
+
+    // Revisit the same borrowed bytes for the TOC and the payload.
+    let passes = (0..if single_group { 0 } else { num_groups }).map(|i| match &sections {
+        PassSections::Individual(groups) => &groups[i],
+        PassSections::Repeated(zero) => zero,
+    });
+    bw.write_bool(false); // permutated_toc
+    bw.zero_pad_to_byte();
+    write_toc_size(&mut bw, lf_global.len())?;
+    if !single_group {
+        let lf_group_dim = GROUP_DIM * 8;
+        let num_lf_groups = width.div_ceil(lf_group_dim) * height.div_ceil(lf_group_dim);
         for _ in 0..num_lf_groups {
             write_toc_size(&mut bw, 0)?;
         }
-        write_toc_size(&mut bw, 0)?; // HfGlobal (empty for Modular)
-        for sec in &pass_sections {
-            write_toc_size(&mut bw, sec.len())?;
-        }
-        bw.zero_pad_to_byte();
-
-        bw.append_aligned_bytes(&lf_global_bytes);
-        for sec in &pass_sections {
-            bw.append_aligned_bytes(sec);
-        }
+        write_toc_size(&mut bw, 0)?; // HfGlobal
+    }
+    for section in passes.clone() {
+        write_toc_size(&mut bw, section.len())?;
+    }
+    bw.zero_pad_to_byte();
+    bw.append_aligned_bytes(&lf_global);
+    for section in passes {
+        bw.append_aligned_bytes(section);
     }
 
     let codestream = bw.finish();
