@@ -75,7 +75,13 @@ fn rgba8_lossless_roundtrip_opaque_and_transparent() {
     for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
         let a = (planes[3][i] * 255.0).round() as u8;
         assert_eq!(a, px[3]);
-        if px[3] != 0 {
+        if px[3] == 0 {
+            assert_eq!(
+                [planes[0][i], planes[1][i], planes[2][i]],
+                [0.0; 3],
+                "pixel {i}"
+            );
+        } else {
             assert_eq!((planes[0][i] * 255.0).round() as u8, px[0]);
             assert_eq!((planes[1][i] * 255.0).round() as u8, px[1]);
             assert_eq!((planes[2][i] * 255.0).round() as u8, px[2]);
@@ -96,16 +102,18 @@ fn rgb8_and_gray_alpha8_roundtrip() {
         }
     }
 
-    let ga: Vec<u8> = (0..11 * 9 * 2).map(|i| ((i * 17) % 256) as u8).collect();
+    let mut ga: Vec<u8> = (0..11 * 9 * 2).map(|i| ((i * 17) % 256) as u8).collect();
+    ga[2..4].copy_from_slice(&[123, 0]);
     let bytes = encode_gray_alpha8(&ga, 11, 9, EncodeOptions::visual()).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (11, 9, 2));
     for (i, &[gray, alpha]) in ga.as_chunks::<2>().0.iter().enumerate() {
         assert_eq!((planes[1][i] * 255.).round() as u8, alpha);
-        assert_eq!(
-            (planes[0][i] * 255.).round() as u8,
-            if alpha == 0 { 0 } else { gray }
-        );
+        if alpha == 0 {
+            assert_eq!(planes[0][i], 0.0, "pixel {i}");
+        } else {
+            assert_eq!((planes[0][i] * 255.).round() as u8, gray);
+        }
     }
 }
 
@@ -114,7 +122,7 @@ fn empty_rgba8_and_planes_u16_f32_roundtrip() {
     let empty = encode_empty_rgba8(64, 64).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&empty);
     assert_eq!((dw, dh, ch), (64, 64, 4));
-    assert!(planes[3].iter().all(|&a| a == 0.0));
+    assert!(planes.iter().flatten().all(|&v| v == 0.0));
 
     let u16_plane: Vec<u16> = (0..16 * 16).map(|i| (i as u16).wrapping_mul(137)).collect();
     let bytes = encode_planes(
