@@ -71,6 +71,38 @@ fn multi_group_gray8_lossless_roundtrip() {
 }
 
 #[test]
+fn empty_rgba8_matches_zero_planes_at_group_boundaries() {
+    // encode_rgba8 delegates transparent pixels to encode_empty_rgba8.
+    // Call the planar encoder directly to exercise independent group encoding.
+    for (width, height) in [
+        (256, 256),
+        (1023, 1023),
+        (1024, 1024),
+        (1025, 1025),
+        (1025, 17),
+        (17, 1025),
+        (8192, 3),
+        (3, 8193),
+        (262_145, 1), // Level 10 container
+    ] {
+        let channels = vec![vec![0; (width * height) as usize]; 4];
+        let planar = encode_planar_i32(
+            &channels,
+            width,
+            height,
+            BitDepth::Uint8,
+            EncodeOptions::visual(),
+        )
+        .unwrap();
+        assert_eq!(
+            encode_empty_rgba8(width, height).unwrap(),
+            planar,
+            "{width}x{height}"
+        );
+    }
+}
+
+#[test]
 fn multi_group_empty_rgba8_roundtrip() {
     let bytes = encode_empty_rgba8(8193, 3).unwrap();
     let (w, h, ch, planes) = decode_u8_planes(&bytes);
