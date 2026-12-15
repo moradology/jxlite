@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn error_display() {
+    assert_eq!(
+        Error::InvalidInput("zero width".into()).to_string(),
+        "jxlite invalid input: zero width"
+    );
+    assert_eq!(
+        Error::SizeMismatch {
+            expected: 12,
+            got: 9,
+        }
+        .to_string(),
+        "jxlite buffer size mismatch: expected 12 elements, got 9"
+    );
+    assert_eq!(
+        Error::Unsupported("bit depth".into()).to_string(),
+        "jxlite unsupported: bit depth"
+    );
+}
+
 fn decode_u8_planes(codestream: &[u8]) -> (u32, u32, usize, Vec<Vec<f32>>) {
     let img = jxl_oxide::JxlImage::builder()
         .read(codestream)
