@@ -4,6 +4,32 @@ use std::{fs, path::PathBuf};
 
 fn main() {
     let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
+    let write_pair = |name: &str, raw: &[u8], encoded: Vec<u8>| {
+        fs::write(dir.join(format!("{name}.raw")), raw).unwrap();
+        fs::write(dir.join(format!("{name}.jxl")), encoded).unwrap();
+    };
+
+    // Cross the right, bottom, both edges and the 8192-pixel LF group boundary.
+    for (w, h) in [(1025, 5), (5, 1025), (1025, 1025), (8193, 3)] {
+        let mut src: Vec<u8> = (0..w * h).map(|i| (i % 251) as u8).collect();
+        // Keep the full 1024² group cheap while varying both edges and the corner.
+        if (w, h) == (1025, 1025) {
+            for row in src.as_chunks_mut::<1025>().0.iter_mut().take(1024) {
+                row[..1024].fill(0);
+            }
+        }
+        write_pair(
+            &format!("{w}-{h}-ramp-u8-1-0"),
+            &src,
+            encode_planes(Planes::U8(&[&src]), w, h, Depth::Uint8, Options::lossless()).unwrap(),
+        );
+    }
+    write_pair(
+        "8193-3-empty-u8-4-0",
+        &vec![0; 8193 * 3 * 4],
+        encode_empty_rgba8(8193, 3).unwrap(),
+    );
+
     for (w, h) in [(3u32, 5u32), (17, 13), (257, 7)] {
         let n = (w * h) as usize;
         for pattern in ["constant", "ramp", "noise"] {
@@ -19,9 +45,7 @@ fn main() {
                 })
                 .collect();
             let emit = |mode: &str, raw: &[u8], encoded: Vec<u8>| {
-                let name = format!("{w}-{h}-{pattern}-{mode}");
-                fs::write(dir.join(format!("{name}.raw")), raw).unwrap();
-                fs::write(dir.join(format!("{name}.jxl")), encoded).unwrap();
+                write_pair(&format!("{w}-{h}-{pattern}-{mode}"), raw, encoded);
             };
             for c in 1..=4 {
                 let mut src: Vec<u8> = values[..n * c].iter().map(|&x| x as u8).collect();

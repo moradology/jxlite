@@ -24,6 +24,41 @@ fn decode_u8_planes(codestream: &[u8]) -> (u32, u32, usize, Vec<Vec<f32>>) {
 }
 
 #[test]
+fn multi_group_gray8_lossless_roundtrip() {
+    for (w, h) in [(1025, 5), (5, 1025), (1025, 1025), (8193, 3)] {
+        // A period coprime to 1024 keeps adjacent groups distinguishable.
+        let mut src: Vec<u8> = (0..w * h).map(|i| (i % 251) as u8).collect();
+        // Keep the full 1024² group cheap while varying both edges and the corner.
+        if (w, h) == (1025, 1025) {
+            for row in src.as_chunks_mut::<1025>().0.iter_mut().take(1024) {
+                row[..1024].fill(0);
+            }
+        }
+        let bytes = encode_planes(
+            Planes::U8(&[&src]),
+            w,
+            h,
+            BitDepth::Uint8,
+            EncodeOptions::lossless(),
+        )
+        .unwrap();
+        let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
+        assert_eq!((dw, dh, ch), (w, h, 1));
+        for (i, (&got, &want)) in planes[0].iter().zip(&src).enumerate() {
+            assert_eq!((got * 255.).round() as u8, want, "{w}x{h} pixel {i}");
+        }
+    }
+}
+
+#[test]
+fn multi_group_empty_rgba8_roundtrip() {
+    let bytes = encode_empty_rgba8(8193, 3).unwrap();
+    let (w, h, ch, planes) = decode_u8_planes(&bytes);
+    assert_eq!((w, h, ch), (8193, 3, 4));
+    assert!(planes.iter().flatten().all(|&v| v == 0.0));
+}
+
+#[test]
 fn rgba8_lossless_roundtrip_opaque_and_transparent() {
     let w = 17u32;
     let h = 13u32;

@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as work:
         ["cargo", "run", "--example", "oracle", "--", work], check=True
     )
     files = sorted(Path(work).glob("*.jxl"))
-    assert len(files) == 216
+    assert len(files) == 221
     for path in files:
         width, height, pattern, kind, *mode = path.stem.split("-")
         shape = (int(height), int(width))
