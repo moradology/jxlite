@@ -1,6 +1,6 @@
 [package]
 name = "jxlite"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -13,3 +13,11 @@ categories = ["compression", "multimedia::images"]
 
 [dev-dependencies]
 jxl-oxide = "0.12"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[lints.rust]
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
