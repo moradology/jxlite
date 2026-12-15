@@ -119,6 +119,7 @@ impl BitDepth {
 
 /// How [`encode_planes`] interprets trailing alpha channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
 pub enum AlphaMode {
     /// No alpha semantics: extra channels are generic scientific/extra bands.
     ///
