@@ -44,7 +44,12 @@ with tempfile.TemporaryDirectory() as work:
             np.testing.assert_array_equal(
                 actual[..., -1], expected[..., -1], err_msg=path.name
             )
-            expected[expected[..., -1] == 0, :-1] = 0
+            # The oracle uses interleaved or empty encoders for alpha streams.
+            transparent = expected[..., -1] == 0
+            np.testing.assert_array_equal(
+                actual[..., :-1][transparent], 0, err_msg=path.name
+            )
+            expected[transparent, :-1] = 0
         err = np.abs(actual.astype(int) - expected).max(axis=(0, 1))
         maxima[c, q] = np.maximum(maxima.get((c, q), 0), err)
         assert np.all(err <= LIMITS[q]), (path.name, err)
