@@ -14,7 +14,7 @@ fn main() {
         let mut src: Vec<u8> = (0..w * h).map(|i| (i % 251) as u8).collect();
         // Keep the full 1024² group cheap while varying both edges and the corner.
         if (w, h) == (1025, 1025) {
-            for row in src.chunks_exact_mut(1025).take(1024) {
+            for row in src.as_chunks_mut::<1025>().0.iter_mut().take(1024) {
                 row[..1024].fill(0);
             }
         }
