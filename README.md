@@ -106,6 +106,17 @@ Scientific samples and alpha must be bit-exact. Fully transparent pixels must
 have zero color. Maximum per-channel errors for lossless and qualities 1, 75,
 85 and 100 are 0, 16, 3, 2 and 0.
 
+## Verification
+
+Lean 4 proves that the YCoCg-R color transform recovers every integer RGB
+triple and stays within signed 32-bit limits for 8-bit and 16-bit inputs.
+It also proves that HybridUint preserves each value and fits its extra bits
+in the stated width, that an rANS step with valid tables is reversible and
+keeps the state in range, and that writes of up to 32 bits fit the bit buffer.
+
+These [standalone mathematical models](proofs/lean/) are written by hand.
+They are not mechanically extracted from Rust.
+
 ## License
 
 MIT or Apache-2.0, at your option.
