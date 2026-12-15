@@ -94,8 +94,9 @@ thread stack:
 RUST_MIN_STACK=16777216 cargo test
 ```
 
-`oracle/check.py` decodes 216 deterministic streams with libjxl 0.13.0. It
-requires [`uv`](https://docs.astral.sh/uv/):
+`oracle/check.py` decodes 221 deterministic streams with libjxl 0.13.0. Both
+suites cover partial 1024×1024 groups and multiple LF groups, including
+empty RGBA images. The oracle requires [`uv`](https://docs.astral.sh/uv/):
 
 ```sh
 uv run --no-project --python 3.12 oracle/check.py
