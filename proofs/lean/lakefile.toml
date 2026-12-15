@@ -1,0 +1,5 @@
+name = "jxlite-proofs"
+defaultTargets = ["JxliteProofs"]
+
+[[lean_lib]]
+name = "JxliteProofs"

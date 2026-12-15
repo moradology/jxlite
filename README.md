@@ -106,6 +106,24 @@ Scientific samples and alpha must be bit-exact. Fully transparent pixels must
 have zero color. Maximum per-channel errors for lossless and qualities 1, 75,
 85 and 100 are 0, 16, 3, 2 and 0.
 
+## Verification
+
+The [handwritten Lean 4 models](proofs/lean/) prove the following properties.
+
+- YCoCg-R recovers every integer RGB triple. Forward intermediates fit in
+  signed 32 bits for unsigned 8- and 16-bit inputs.
+- HybridUint round-trips and its extra bits fit their stated width. For all
+  `u32` inputs, the 14 modeled whitelist configurations produce tokens below
+  the LZ77 threshold of 224.
+- Given a normalized state, a valid frequency interval and an alias bijection,
+  one rANS renormalization and encoding step keeps the state in range.
+  Decoding and refilling any emitted word recovers the original state.
+- With fewer than eight bits pending, a write of up to 32 bits needs at most
+  39 bits of accumulator capacity.
+
+The proofs exclude alias-table construction and the histogram normalization
+loop. The models are written by hand without mechanical extraction from Rust.
+
 ## License
 
 MIT or Apache-2.0, at your option.
