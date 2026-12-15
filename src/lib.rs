@@ -32,11 +32,14 @@ use std::fmt;
 pub enum Error {
     /// Invalid image dimensions, bit depth, or sample values.
     InvalidInput(String),
-    /// Input buffer length did not match expected dimensions and channel count.
+    /// Input buffer length did not match the expected size.
+    ///
+    /// Counts are in slice elements, which are bytes for interleaved 8-bit
+    /// buffers and samples for individual planes.
     SizeMismatch {
-        /// Expected number of elements/bytes.
+        /// Expected number of elements.
         expected: usize,
-        /// Actual number of elements/bytes provided.
+        /// Number of elements provided.
         got: usize,
     },
     /// Unsupported configuration or parameter.
@@ -46,11 +49,11 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidInput(msg) => write!(f, "jxlite error: {msg}"),
+            Self::InvalidInput(msg) => write!(f, "jxlite invalid input: {msg}"),
             Self::SizeMismatch { expected, got } => {
                 write!(
                     f,
-                    "jxlite buffer size mismatch: expected {expected}, got {got}"
+                    "jxlite buffer size mismatch: expected {expected} elements, got {got}"
                 )
             }
             Self::Unsupported(msg) => write!(f, "jxlite unsupported: {msg}"),
