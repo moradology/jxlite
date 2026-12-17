@@ -2,7 +2,7 @@
 
 mod common;
 use arbitrary::Arbitrary;
-use jxlite::{EncodeOptions, encode_empty_rgba8, encode_gray_alpha8, encode_rgb8, encode_rgba8};
+use jxlite::{Quality, encode_empty_rgba8, encode_gray_alpha8, encode_rgb8, encode_rgba8};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Debug, Arbitrary)]
@@ -10,15 +10,12 @@ struct Input<'a> {
     format: u8,
     width: u8,
     height: u8,
-    quality: u8,
     data: &'a [u8],
 }
 
 fuzz_target!(|input: Input<'_>| {
     let (w, h) = common::dimensions(input.width, input.height, 32);
-    let options = EncodeOptions::visual()
-        .with_quality(f32::from(input.quality % 101))
-        .with_lossless(true);
+    let options = Quality::Lossless;
     let format = input.format % 4;
     if format == 3 {
         let bytes = encode_empty_rgba8(w, h).unwrap();
