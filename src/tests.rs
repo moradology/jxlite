@@ -813,7 +813,9 @@ fn group_storage_survives_encoding_and_edge_refill() {
         pixels.fill_group(&mut group, 1025, 1024, 0, 1, 4);
         assert_eq!(group[0].as_ptr(), storage);
         let edge: Vec<_> = src
-            .chunks_exact(1025)
+            .as_chunks::<1025>()
+            .0
+            .iter()
             .map(|row| i32::from(row[1024]))
             .collect();
         assert_eq!(group[0], edge);
