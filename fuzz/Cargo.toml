@@ -1,0 +1,31 @@
+[package]
+name = "jxlite-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+half = "2"
+jxl-oxide = "0.12"
+jxlite = { path = ".." }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "lossless_u8"
+path = "fuzz_targets/lossless_u8.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lossless_planes"
+path = "fuzz_targets/lossless_planes.rs"
+test = false
+doc = false
+bench = false

@@ -65,6 +65,10 @@ jobs:
       - name: Check packaged documentation and licenses
         run: |
           cargo package --list > "$RUNNER_TEMP/contents.txt"
+          if grep -q "^fuzz/" "$RUNNER_TEMP/contents.txt"; then
+            echo "Unexpected fuzz files in package"
+            exit 1
+          fi
           for file in README.md LICENSE-MIT LICENSE-APACHE; do
             grep -Fx "$file" "$RUNNER_TEMP/contents.txt"
           done
@@ -77,3 +81,15 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # 1.88.0
       - run: cargo check --lib
+
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run lossless_u8 -- -max_total_time=15 -timeout=10 -rss_limit_mb=1024
+      - run: cargo +nightly fuzz run lossless_planes -- -max_total_time=15 -timeout=10 -rss_limit_mb=1024
