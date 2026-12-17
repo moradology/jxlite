@@ -15,8 +15,7 @@ struct Input<'a> {
 }
 
 fuzz_target!(|input: Input<'_>| {
-    let w = u32::from(input.width % 32) + 1;
-    let h = u32::from(input.height % 32) + 1;
+    let (w, h) = common::dimensions(input.width, input.height, 32);
     let options = EncodeOptions::visual()
         .with_quality(f32::from(input.quality % 101))
         .with_lossless(true);

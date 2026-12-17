@@ -85,11 +85,20 @@ jobs:
   fuzz-smoke:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install nightly --profile minimal
-      - run: cargo install cargo-fuzz --locked
-      - run: cargo +nightly fuzz run lossless_u8 -- -max_total_time=15 -timeout=10 -rss_limit_mb=1024
-      - run: cargo +nightly fuzz run lossless_planes -- -max_total_time=15 -timeout=10 -rss_limit_mb=1024
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - run: cargo fuzz run lossless_u8 -- -max_total_time=15 -timeout=10 -rss_limit_mb=1024
+      - run: cargo fuzz run lossless_planes -- -max_total_time=15 -timeout=10 -rss_limit_mb=1024
+      - name: Upload fuzz artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

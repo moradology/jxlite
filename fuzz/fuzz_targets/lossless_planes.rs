@@ -17,8 +17,7 @@ struct Input<'a> {
 }
 
 fuzz_target!(|input: Input<'_>| {
-    let w = u32::from(input.width % 16) + 1;
-    let h = u32::from(input.height % 16) + 1;
+    let (w, h) = common::dimensions(input.width, input.height, 16);
     let n = (w * h) as usize;
     let bands = [1, 2, 3, 4, 5, 8, 16][usize::from(input.bands % 7)];
     let (mode, alpha) = match input.alpha % 3 {
