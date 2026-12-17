@@ -85,7 +85,7 @@ const GROUP_DIM: u32 = 1024;
 /// Supported sample types for Modular JPEG-XL encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum BitDepth {
+enum BitDepth {
     /// 8-bit unsigned integer (`0..=255`).
     Uint8,
     /// 12-bit unsigned integer (`0..=4095`).
@@ -99,20 +99,9 @@ pub enum BitDepth {
 }
 
 impl BitDepth {
-    /// Number of bits per sample signalled in the image header (`8`, `12`, `16` or `32`).
-    #[inline]
-    pub const fn bits_per_sample(self) -> u32 {
-        match self {
-            Self::Uint8 => 8,
-            Self::Uint12 => 12,
-            Self::Uint16 | Self::Float16 => 16,
-            Self::Float32 => 32,
-        }
-    }
-
     /// Whether samples are IEEE-754 floating-point (`Float16` or `Float32`).
     #[inline]
-    pub const fn is_float(self) -> bool {
+    const fn is_float(self) -> bool {
         matches!(self, Self::Float16 | Self::Float32)
     }
 }
@@ -167,118 +156,105 @@ impl AlphaMode {
     }
 }
 
-/// Options controlling Modular JPEG-XL encoding.
-///
-/// Construct with [`EncodeOptions::lossless`], [`EncodeOptions::visual`] or [`Default`], then
-/// refine with the `with_*` builder methods:
-///
-/// ```
-/// use jxlite::{AlphaMode, EncodeOptions};
-///
-/// let exact = EncodeOptions::lossless();
-/// let lossy = EncodeOptions::visual().with_quality(85.0);
-/// let masked = EncodeOptions::lossless().with_alpha(AlphaMode::Trailing);
-/// assert!(exact.is_lossless() && !lossy.is_lossless());
-/// assert_eq!(lossy.quality(), Some(85.0));
-/// assert_eq!(masked.alpha(), AlphaMode::Trailing);
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EncodeOptions {
-    quality: Option<f32>,
-    lossless: bool,
-    alpha: AlphaMode,
+/// Compression mode. Only 8-bit samples support near-lossless encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Quality {
+    /// Skip quantization.
+    #[default]
+    Lossless,
+    /// Quantize at a finite quality in 0..=100. Values from 99.5 skip quantization.
+    Lossy(f32),
 }
 
-impl Default for EncodeOptions {
-    fn default() -> Self {
-        Self::lossless()
-    }
-}
-
-impl EncodeOptions {
-    /// Bit-exact lossless scientific configuration (no alpha semantics on extra bands).
-    #[inline]
-    pub const fn lossless() -> Self {
-        Self {
-            quality: None,
-            lossless: true,
-            alpha: AlphaMode::None,
+impl Quality {
+    fn quant_step(self, depth: BitDepth) -> Result<u32, Error> {
+        let Self::Lossy(q) = self else { return Ok(1) };
+        if !(0.0..=100.0).contains(&q) {
+            return Err(Error::InvalidInput(
+                "quality must be finite and in 0..=100".into(),
+            ));
         }
-    }
-
-    /// Bit-exact lossless visual configuration (infers Gray/GrayAlpha/RGB/RGBA from 1–4
-    /// channel counts). Chain [`Self::with_quality`] for near-lossless encoding.
-    #[inline]
-    pub const fn visual() -> Self {
-        Self {
-            quality: None,
-            lossless: true,
-            alpha: AlphaMode::Auto,
+        if depth != BitDepth::Uint8 {
+            return Err(Error::Unsupported(
+                "lossy encoding requires u8 samples".into(),
+            ));
         }
-    }
-
-    /// Enable near-lossless encoding at visual `quality` in `1.0..=100.0` (only affects
-    /// [`BitDepth::Uint8`]; `>= 99.5` is bit-exact).
-    #[inline]
-    pub const fn with_quality(mut self, quality: f32) -> Self {
-        self.quality = Some(quality);
-        self.lossless = false;
-        self
-    }
-
-    /// Force bit-exact lossless (`true`) or near-lossless (`false`, default quality 85 unless
-    /// set with [`Self::with_quality`]) encoding.
-    #[inline]
-    pub const fn with_lossless(mut self, lossless: bool) -> Self {
-        self.lossless = lossless;
-        self
-    }
-
-    /// Override how trailing alpha channels are interpreted by [`encode_planes`].
-    #[inline]
-    pub const fn with_alpha(mut self, alpha: AlphaMode) -> Self {
-        self.alpha = alpha;
-        self
-    }
-
-    /// Configured near-lossless quality, if any.
-    #[inline]
-    pub const fn quality(&self) -> Option<f32> {
-        self.quality
-    }
-
-    /// Whether bit-exact lossless encoding is requested.
-    #[inline]
-    pub const fn is_lossless(&self) -> bool {
-        self.lossless
-    }
-
-    /// Configured alpha interpretation.
-    #[inline]
-    pub const fn alpha(&self) -> AlphaMode {
-        self.alpha
-    }
-
-    /// Near-lossless quantization step (`1` = bit-exact lossless).
-    ///
-    /// Scientific bit depths (`Uint12`, `Uint16`, `Float16`, `Float32`) are always encoded
-    /// bit-exact (`q_step = 1`).
-    #[inline]
-    pub(crate) fn quant_step(self, bit_depth: BitDepth) -> u32 {
-        if self.lossless || bit_depth != BitDepth::Uint8 {
-            return 1;
-        }
-        let q = self
-            .quality
-            .filter(|v| v.is_finite())
-            .unwrap_or(85.0)
-            .clamp(1.0, 100.0);
-        if q >= 99.5 {
+        Ok(if q >= 99.5 {
             1
         } else if q >= 75.0 {
             (1 + ((100.0 - q) * 0.20).round() as u32).max(2)
         } else {
             (6 + ((75.0 - q) * 0.35).round() as u32).clamp(6, 32)
+        })
+    }
+}
+
+/// A borrowed image. Encoding defaults to lossless.
+#[derive(Debug, Clone, Copy)]
+pub struct Image<'a> {
+    data: ImageData<'a>,
+    width: u32,
+    height: u32,
+    quality: Quality,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ImageData<'a> {
+    Rgb(&'a [u8]),
+    Rgba(&'a [u8]),
+    GrayAlpha(&'a [u8]),
+    Planar(Planes<'a>, AlphaMode),
+}
+
+impl<'a> Image<'a> {
+    fn new(data: ImageData<'a>, width: u32, height: u32) -> Self {
+        Self {
+            data,
+            width,
+            height,
+            quality: Quality::Lossless,
+        }
+    }
+
+    /// Borrow tightly packed RGB pixels.
+    pub fn rgb8(rgb: &'a [u8], width: u32, height: u32) -> Self {
+        Self::new(ImageData::Rgb(rgb), width, height)
+    }
+
+    /// Borrow tightly packed straight-alpha RGBA pixels. See [`encode_rgba8`].
+    pub fn rgba8(rgba: &'a [u8], width: u32, height: u32) -> Self {
+        Self::new(ImageData::Rgba(rgba), width, height)
+    }
+
+    /// Borrow tightly packed grayscale and straight-alpha pixels. See [`encode_gray_alpha8`].
+    pub fn gray_alpha8(ga: &'a [u8], width: u32, height: u32) -> Self {
+        Self::new(ImageData::GrayAlpha(ga), width, height)
+    }
+
+    /// Borrow planar bands with explicit alpha semantics.
+    pub fn planes(planes: Planes<'a>, width: u32, height: u32, alpha: AlphaMode) -> Self {
+        Self::new(ImageData::Planar(planes, alpha), width, height)
+    }
+
+    /// Request near-lossless encoding. See [`Quality::Lossy`] for valid inputs.
+    pub fn quality(mut self, quality: f32) -> Self {
+        self.quality = Quality::Lossy(quality);
+        self
+    }
+
+    /// Validate the inputs and encode as JPEG XL.
+    pub fn encode(self) -> Result<Vec<u8>, Error> {
+        let Self {
+            data,
+            width,
+            height,
+            quality,
+        } = self;
+        match data {
+            ImageData::Rgb(p) => encode_rgb8(p, width, height, quality),
+            ImageData::Rgba(p) => encode_rgba8(p, width, height, quality),
+            ImageData::GrayAlpha(p) => encode_gray_alpha8(p, width, height, quality),
+            ImageData::Planar(p, alpha) => encode_planes(p, width, height, alpha, quality),
         }
     }
 }
@@ -289,39 +265,39 @@ impl EncodeOptions {
 /// - Fully transparent pixels (`a == 0`) have their RGB channels zeroed to prevent dark fringes
 ///   and maximize spatial compressibility.
 /// - When every pixel is opaque (`a == 255`), the alpha extra channel is omitted automatically.
-/// - `options.alpha()` is ignored; the channel layout is always inferred.
-/// - In near-lossless mode (`!options.is_lossless()`), RGB uses closed-loop quantization while alpha remains
+/// - In near-lossless mode, RGB uses closed-loop quantization while alpha remains
 ///   bit-exact lossless.
 pub fn encode_rgba8(
     rgba: &[u8],
     width: u32,
     height: u32,
-    options: EncodeOptions,
+    quality: Quality,
 ) -> Result<Vec<u8>, Error> {
+    let q_step = quality.quant_step(BitDepth::Uint8)?;
     let npix = validate_dims(width, height, 4)?;
     let byte_len = npix
         .checked_mul(4)
         .ok_or_else(|| Error::InvalidInput("RGBA8 buffer size overflow".into()))?;
-    if rgba.len() < byte_len {
+    if rgba.len() != byte_len {
         return Err(Error::SizeMismatch {
             expected: byte_len,
             got: rgba.len(),
         });
     }
-    let src = &rgba[..byte_len];
-    if src.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+    if rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
         return encode_empty_rgba8(width, height);
     }
-    let all_opaque = src.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let all_opaque = rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
 
     assemble_frame(
         width,
         height,
         FrameSource::Pixels {
-            pixels: Pixels::Rgba(src.as_chunks().0),
+            pixels: Pixels::Rgba(rgba.as_chunks().0),
             num_channels: if all_opaque { 3 } else { 4 },
             bit_depth: BitDepth::Uint8,
-            options: options.with_alpha(AlphaMode::Auto),
+            alpha: AlphaMode::Auto,
+            q_step,
         },
     )
 }
@@ -334,33 +310,32 @@ pub fn encode_empty_rgba8(width: u32, height: u32) -> Result<Vec<u8>, Error> {
 }
 
 /// Encode an 8-bit RGB buffer (`width * height * 3` bytes, interleaved) as JPEG-XL.
-///
-/// `options.alpha()` is ignored.
 pub fn encode_rgb8(
     rgb: &[u8],
     width: u32,
     height: u32,
-    options: EncodeOptions,
+    quality: Quality,
 ) -> Result<Vec<u8>, Error> {
+    let q_step = quality.quant_step(BitDepth::Uint8)?;
     let npix = validate_dims(width, height, 3)?;
     let byte_len = npix
         .checked_mul(3)
         .ok_or_else(|| Error::InvalidInput("RGB8 buffer size overflow".into()))?;
-    if rgb.len() < byte_len {
+    if rgb.len() != byte_len {
         return Err(Error::SizeMismatch {
             expected: byte_len,
             got: rgb.len(),
         });
     }
-    let src = &rgb[..byte_len];
     assemble_frame(
         width,
         height,
         FrameSource::Pixels {
-            pixels: Pixels::Rgb(src.as_chunks().0),
+            pixels: Pixels::Rgb(rgb.as_chunks().0),
             num_channels: 3,
             bit_depth: BitDepth::Uint8,
-            options: options.with_alpha(AlphaMode::Auto),
+            alpha: AlphaMode::Auto,
+            q_step,
         },
     )
 }
@@ -371,43 +346,46 @@ pub fn encode_gray_alpha8(
     ga: &[u8],
     width: u32,
     height: u32,
-    options: EncodeOptions,
+    quality: Quality,
 ) -> Result<Vec<u8>, Error> {
+    let q_step = quality.quant_step(BitDepth::Uint8)?;
     let npix = validate_dims(width, height, 2)?;
     let byte_len = npix
         .checked_mul(2)
         .ok_or_else(|| Error::InvalidInput("GA8 buffer size overflow".into()))?;
-    if ga.len() < byte_len {
+    if ga.len() != byte_len {
         return Err(Error::SizeMismatch {
             expected: byte_len,
             got: ga.len(),
         });
     }
-    let src = &ga[..byte_len];
-    let all_opaque = src.as_chunks::<2>().0.iter().all(|p| p[1] == 255);
+    let all_opaque = ga.as_chunks::<2>().0.iter().all(|p| p[1] == 255);
     assemble_frame(
         width,
         height,
         FrameSource::Pixels {
-            pixels: Pixels::GrayAlpha(src.as_chunks().0),
+            pixels: Pixels::GrayAlpha(ga.as_chunks().0),
             num_channels: if all_opaque { 1 } else { 2 },
             bit_depth: BitDepth::Uint8,
-            options: options.with_alpha(AlphaMode::Auto),
+            alpha: AlphaMode::Auto,
+            q_step,
         },
     )
 }
 
-/// Borrowed planar sample bands (`bands[i]` holds at least `width * height` samples; extra
-/// trailing samples are ignored).
+/// Borrowed planar bands with exactly `width * height` samples each.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Planes<'a> {
-    /// `u8` bands, encoded as [`BitDepth::Uint8`].
+    /// Unsigned 8-bit samples.
     U8(&'a [&'a [u8]]),
-    /// `u16` bands, encoded as [`BitDepth::Uint12`], [`BitDepth::Uint16`] or
-    /// [`BitDepth::Float16`] (raw binary16 bits).
+    /// Unsigned 12-bit samples. Values above 4095 are rejected.
+    U12(&'a [&'a [u16]]),
+    /// Unsigned 16-bit samples.
     U16(&'a [&'a [u16]]),
-    /// `f32` bands, encoded bit-exact as [`BitDepth::Float32`].
+    /// Raw IEEE 754 binary16 bits.
+    F16(&'a [&'a [u16]]),
+    /// IEEE 754 binary32 samples, including NaN payloads.
     F32(&'a [&'a [f32]]),
 }
 
@@ -416,16 +394,13 @@ impl Planes<'_> {
     const fn len(&self) -> usize {
         match self {
             Self::U8(b) => b.len(),
-            Self::U16(b) => b.len(),
+            Self::U12(b) | Self::F16(b) | Self::U16(b) => b.len(),
             Self::F32(b) => b.len(),
         }
     }
 }
 
-/// Encode planar bands as Modular JPEG-XL at `bit_depth`.
-///
-/// `bit_depth` must match the sample storage: `U8` takes `Uint8`, `U16` takes `Uint12`, `Uint16`
-/// or `Float16`, and `F32` takes `Float32`. `Uint12` samples above `0x0FFF` are rejected.
+/// Encode planar bands as Modular JPEG XL. Only [`Planes::U8`] supports [`Quality::Lossy`].
 ///
 /// Unlike [`encode_rgba8`] and [`encode_gray_alpha8`], `encode_planes` does **not**
 /// clear hidden color samples beneath fully transparent pixels (`alpha == 0`). When an alpha
@@ -436,38 +411,32 @@ pub fn encode_planes(
     planes: Planes<'_>,
     width: u32,
     height: u32,
-    bit_depth: BitDepth,
-    options: EncodeOptions,
+    alpha: AlphaMode,
+    quality: Quality,
 ) -> Result<Vec<u8>, Error> {
-    let depth_ok = match planes {
-        Planes::U8(_) => bit_depth == BitDepth::Uint8,
-        Planes::U16(_) => matches!(
-            bit_depth,
-            BitDepth::Uint12 | BitDepth::Uint16 | BitDepth::Float16
-        ),
-        Planes::F32(_) => bit_depth == BitDepth::Float32,
+    let bit_depth = match planes {
+        Planes::U8(_) => BitDepth::Uint8,
+        Planes::U12(_) => BitDepth::Uint12,
+        Planes::U16(_) => BitDepth::Uint16,
+        Planes::F16(_) => BitDepth::Float16,
+        Planes::F32(_) => BitDepth::Float32,
     };
-    if !depth_ok {
-        return Err(Error::Unsupported(format!(
-            "BitDepth {bit_depth:?} does not match the planar sample type"
-        )));
-    }
+    let q_step = quality.quant_step(bit_depth)?;
     let npix = validate_dims(width, height, planes.len())?;
     for i in 0..planes.len() {
         let len = match planes {
             Planes::U8(b) => b[i].len(),
-            Planes::U16(b) => b[i].len(),
+            Planes::U12(b) | Planes::F16(b) | Planes::U16(b) => b[i].len(),
             Planes::F32(b) => b[i].len(),
         };
-        if len < npix {
+        if len != npix {
             return Err(Error::SizeMismatch {
                 expected: npix,
                 got: len,
             });
         }
-        if bit_depth == BitDepth::Uint12
-            && let Planes::U16(bands) = planes
-            && let Some(&v) = bands[i][..npix].iter().find(|&&v| v > 4095)
+        if let Planes::U12(bands) = planes
+            && let Some(&v) = bands[i].iter().find(|&&v| v > 4095)
         {
             return Err(Error::InvalidInput(format!(
                 "sample {v} exceeds {bit_depth:?} maximum 4095"
@@ -481,7 +450,8 @@ pub fn encode_planes(
             pixels: Pixels::Planar(planes),
             num_channels: planes.len(),
             bit_depth,
-            options,
+            alpha,
+            q_step,
         },
     )
 }
@@ -515,7 +485,7 @@ impl Pixels<'_> {
                     Self::Planar(Planes::U8(b)) => {
                         dst.extend(b[i][row].iter().copied().map(i32::from))
                     }
-                    Self::Planar(Planes::U16(b)) => {
+                    Self::Planar(Planes::U12(b) | Planes::F16(b) | Planes::U16(b)) => {
                         dst.extend(b[i][row].iter().copied().map(i32::from))
                     }
                     Self::Planar(Planes::F32(b)) => {
@@ -544,27 +514,28 @@ enum FrameSource<'a> {
         pixels: Pixels<'a>,
         num_channels: usize,
         bit_depth: BitDepth,
-        options: EncodeOptions,
+        alpha: AlphaMode,
+        q_step: u32,
     },
 }
 
 fn assemble_frame(width: u32, height: u32, source: FrameSource<'_>) -> Result<Vec<u8>, Error> {
-    let (pixels, num_channels, bit_depth, options) = match source {
-        FrameSource::EmptyRgba8 => (None, 4, BitDepth::Uint8, EncodeOptions::visual()),
+    let (pixels, num_channels, bit_depth, alpha, q_step) = match source {
+        FrameSource::EmptyRgba8 => (None, 4, BitDepth::Uint8, AlphaMode::Auto, 1),
         FrameSource::Pixels {
             pixels,
             num_channels,
             bit_depth,
-            options,
-        } => (Some(pixels), num_channels, bit_depth, options),
+            alpha,
+            q_step,
+        } => (Some(pixels), num_channels, bit_depth, alpha, q_step),
     };
     let reserve = pixels
         .as_ref()
         .map_or(0, |_| (width as usize * height as usize).min(65_536));
-    let (is_gray, has_alpha) = options.alpha.resolve(num_channels)?;
+    let (is_gray, has_alpha) = alpha.resolve(num_channels)?;
     let color_channels = if is_gray { 1usize } else { 3usize };
     let num_extra = num_channels - color_channels;
-    let q_step = options.quant_step(bit_depth);
 
     // 16-bit buffers are safe in jxl-oxide only when bit_depth is Uint8 (all samples in 0..=255,
     // YCoCg-R in -255..=255, and palette sizes <= 256 < 16384).

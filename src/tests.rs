@@ -58,8 +58,8 @@ fn multi_group_gray8_lossless_roundtrip() {
             Planes::U8(&[&src]),
             w,
             h,
-            BitDepth::Uint8,
-            EncodeOptions::lossless(),
+            AlphaMode::None,
+            Quality::Lossless,
         )
         .unwrap();
         let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
@@ -90,8 +90,8 @@ fn empty_rgba8_matches_zero_planes_at_group_boundaries() {
             Planes::U8(&[zero.as_slice(); 4]),
             width,
             height,
-            BitDepth::Uint8,
-            EncodeOptions::visual(),
+            AlphaMode::Auto,
+            Quality::Lossless,
         )
         .unwrap();
         assert_eq!(
@@ -121,7 +121,7 @@ fn rgba8_lossless_roundtrip_opaque_and_transparent() {
         px[2] = (i * 29 % 256) as u8;
         px[3] = if i % 5 == 0 { 0 } else { 200 };
     }
-    let bytes = encode_rgba8(&rgba, w, h, EncodeOptions::visual()).unwrap();
+    let bytes = encode_rgba8(&rgba, w, h, Quality::Lossless).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (w, h, 4));
     for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
@@ -144,7 +144,7 @@ fn rgba8_lossless_roundtrip_opaque_and_transparent() {
 #[test]
 fn rgb8_and_gray_alpha8_roundtrip() {
     let rgb: Vec<u8> = (0..16 * 12 * 3).map(|i| ((i * 31) % 256) as u8).collect();
-    let bytes = encode_rgb8(&rgb, 16, 12, EncodeOptions::visual()).unwrap();
+    let bytes = encode_rgb8(&rgb, 16, 12, Quality::Lossless).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (16, 12, 3));
 
@@ -156,7 +156,7 @@ fn rgb8_and_gray_alpha8_roundtrip() {
 
     let mut ga: Vec<u8> = (0..11 * 9 * 2).map(|i| ((i * 17) % 256) as u8).collect();
     ga[2..4].copy_from_slice(&[123, 0]);
-    let bytes = encode_gray_alpha8(&ga, 11, 9, EncodeOptions::visual()).unwrap();
+    let bytes = encode_gray_alpha8(&ga, 11, 9, Quality::Lossless).unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
     assert_eq!((dw, dh, ch), (11, 9, 2));
     for (i, &[gray, alpha]) in ga.as_chunks::<2>().0.iter().enumerate() {
@@ -181,8 +181,8 @@ fn empty_rgba8_and_planes_u16_f32_roundtrip() {
         Planes::U16(&[&u16_plane]),
         16,
         16,
-        BitDepth::Uint16,
-        EncodeOptions::default(),
+        AlphaMode::None,
+        Quality::Lossless,
     )
     .unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
@@ -197,8 +197,8 @@ fn empty_rgba8_and_planes_u16_f32_roundtrip() {
         Planes::F32(&[&f32_plane]),
         16,
         16,
-        BitDepth::Float32,
-        EncodeOptions::default(),
+        AlphaMode::None,
+        Quality::Lossless,
     )
     .unwrap();
     let (dw, dh, ch, planes) = decode_u8_planes(&bytes);
@@ -219,11 +219,11 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
         assert!(bytes.starts_with(LEVEL10_CONTAINER_MAGIC));
         assert_eq!(&bytes[32..41], JXLL_LEVEL10_BOX);
     };
-    let opts = EncodeOptions::default();
+    let opts = Quality::Lossless;
 
     // Uint8 uses modular_16bit_buffers = true -> bare Level 5 codestream.
     let u8_plane: Vec<u8> = (0..16).map(|i| (i * 17) as u8).collect();
-    let u8_bytes = encode_planes(Planes::U8(&[&u8_plane]), 4, 4, BitDepth::Uint8, opts).unwrap();
+    let u8_bytes = encode_planes(Planes::U8(&[&u8_plane]), 4, 4, AlphaMode::None, opts).unwrap();
     assert!(u8_bytes.starts_with(BARE_CODESTREAM_MAGIC));
     let (dw, dh, ch, planes) = decode_u8_planes(&u8_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -233,8 +233,7 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
 
     // Uint12 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
     let u12_plane: Vec<u16> = (0..16).map(|i| (i * 257) as u16).collect();
-    let u12_bytes =
-        encode_planes(Planes::U16(&[&u12_plane]), 4, 4, BitDepth::Uint12, opts).unwrap();
+    let u12_bytes = encode_planes(Planes::U12(&[&u12_plane]), 4, 4, AlphaMode::None, opts).unwrap();
     assert_level10(&u12_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&u12_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -244,8 +243,7 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
 
     // Uint16 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
     let u16_plane: Vec<u16> = (0..16).map(|i| (i * 4099) as u16).collect();
-    let u16_bytes =
-        encode_planes(Planes::U16(&[&u16_plane]), 4, 4, BitDepth::Uint16, opts).unwrap();
+    let u16_bytes = encode_planes(Planes::U16(&[&u16_plane]), 4, 4, AlphaMode::None, opts).unwrap();
     assert_level10(&u16_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&u16_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -261,8 +259,7 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
     let f16_expected: [f32; 16] = [
         1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
     ];
-    let f16_bytes =
-        encode_planes(Planes::U16(&[&f16_bits]), 4, 4, BitDepth::Float16, opts).unwrap();
+    let f16_bytes = encode_planes(Planes::F16(&[&f16_bits]), 4, 4, AlphaMode::None, opts).unwrap();
     assert_level10(&f16_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&f16_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -272,8 +269,7 @@ fn level10_container_signaling_matches_modular_16bit_buffers_across_all_bit_dept
 
     // Float32 sets modular_16bit_buffers = false -> must wrap in Level 10 container.
     let f32_plane: Vec<f32> = (0..16).map(|i| (i as f32) * 0.125 - 1.5).collect();
-    let f32_bytes =
-        encode_planes(Planes::F32(&[&f32_plane]), 4, 4, BitDepth::Float32, opts).unwrap();
+    let f32_bytes = encode_planes(Planes::F32(&[&f32_plane]), 4, 4, AlphaMode::None, opts).unwrap();
     assert_level10(&f32_bytes);
     let (dw, dh, ch, planes) = decode_u8_planes(&f32_bytes);
     assert_eq!((dw, dh, ch), (4, 4, 1));
@@ -320,14 +316,7 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
     let a: Vec<u8> = (0..n).map(|i| if i % 5 == 0 { 0 } else { 200 }).collect();
 
     // 1-channel visual -> Grayscale, 0 extra channels.
-    let bytes = encode_planes(
-        Planes::U8(&[&r]),
-        w,
-        h,
-        BitDepth::Uint8,
-        EncodeOptions::visual(),
-    )
-    .unwrap();
+    let bytes = encode_planes(Planes::U8(&[&r]), w, h, AlphaMode::Auto, Quality::Lossless).unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
     assert!(is_gray);
     assert!(ec_types.is_empty());
@@ -338,8 +327,8 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
         Planes::U8(&[&r, &a]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::visual(),
+        AlphaMode::Auto,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -357,8 +346,8 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
         Planes::U8(&[&r, &g, &b]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::visual(),
+        AlphaMode::Auto,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -371,8 +360,8 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
         Planes::U8(&[&r, &g, &b]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::visual().with_quality(85.0),
+        AlphaMode::Auto,
+        Quality::Lossy(85.0),
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -394,8 +383,8 @@ fn visual_planes_infer_channel_layout_for_1_to_4_channels() {
         Planes::U8(&[&r, &g, &b, &a]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::visual(),
+        AlphaMode::Auto,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray, ec_types, planes) = decode_metadata_and_u8_planes(&bytes);
@@ -421,8 +410,8 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         Planes::U8(&[&p, &p]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::lossless(),
+        AlphaMode::None,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray2, ec2, _) = decode_metadata_and_u8_planes(&bytes2);
@@ -433,8 +422,8 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         Planes::U8(&[&p, &p, &p, &p]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::lossless(),
+        AlphaMode::None,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray4, ec4, _) = decode_metadata_and_u8_planes(&bytes4);
@@ -446,8 +435,8 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         Planes::U8(&[&p, &p, &p]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+        AlphaMode::Trailing,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray3, ec3, _) = decode_metadata_and_u8_planes(&bytes3_trailing);
@@ -467,8 +456,8 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         Planes::U8(&[&p, &p, &p, &p, &p]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::visual(),
+        AlphaMode::Auto,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray5a, ec5a, _) = decode_metadata_and_u8_planes(&bytes5_auto);
@@ -483,8 +472,8 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         Planes::U8(&[&p, &p, &p, &p, &p]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+        AlphaMode::Trailing,
+        Quality::Lossless,
     )
     .unwrap();
     let (is_gray5t, ec5t, _) = decode_metadata_and_u8_planes(&bytes5_trailing);
@@ -504,8 +493,8 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         Planes::U8(&[&p]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::lossless().with_alpha(AlphaMode::Trailing),
+        AlphaMode::Trailing,
+        Quality::Lossless,
     )
     .unwrap_err();
     assert!(matches!(err, Error::InvalidInput(_)));
@@ -517,10 +506,8 @@ fn alpha_mode_overrides_for_scientific_and_trailing_alpha_layouts() {
         Planes::U8(&[&p, &p, &p, &extra, &alpha]),
         w,
         h,
-        BitDepth::Uint8,
-        EncodeOptions::visual()
-            .with_quality(80.0)
-            .with_alpha(AlphaMode::Trailing),
+        AlphaMode::Trailing,
+        Quality::Lossy(80.0),
     )
     .unwrap();
     let (is_gray5nl, ec5nl, planes5nl) = decode_metadata_and_u8_planes(&bytes5_nl);
@@ -566,16 +553,16 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
     let a: Vec<u8> = (0..n).map(|i| if i % 4 == 0 { 0 } else { 220 }).collect();
 
     let modes = [
-        EncodeOptions::visual(),
-        EncodeOptions::visual().with_quality(100.0),
-        EncodeOptions::visual().with_quality(85.0),
-        EncodeOptions::visual().with_quality(50.0),
+        Quality::Lossless,
+        Quality::Lossy(100.0),
+        Quality::Lossy(85.0),
+        Quality::Lossy(50.0),
     ];
 
     // 4-channel planar RGBA: hidden RGB where a == 0 is preserved bit-exact at every quality.
     for opts in modes {
         let bytes =
-            encode_planes(Planes::U8(&[&r, &g, &b, &a]), w, h, BitDepth::Uint8, opts).unwrap();
+            encode_planes(Planes::U8(&[&r, &g, &b, &a]), w, h, AlphaMode::Auto, opts).unwrap();
         let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
         for i in 0..n {
             assert_eq!(planes[3][i], a[i]);
@@ -591,7 +578,7 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
 
     // 2-channel planar LA: hidden luma where a == 0 is preserved bit-exact at every quality.
     for opts in modes {
-        let bytes = encode_planes(Planes::U8(&[&r, &a]), w, h, BitDepth::Uint8, opts).unwrap();
+        let bytes = encode_planes(Planes::U8(&[&r, &a]), w, h, AlphaMode::Auto, opts).unwrap();
         let (_, _, planes) = decode_metadata_and_u8_planes(&bytes);
         for i in 0..n {
             assert_eq!(planes[1][i], a[i]);
@@ -612,10 +599,7 @@ fn planar_transparent_pixel_color_preserved_across_qualities() {
         rgba.extend_from_slice(&[r[i], g[i], b[i], a[i]]);
         ga.extend_from_slice(&[r[i], a[i]]);
     }
-    for opts in [
-        EncodeOptions::visual(),
-        EncodeOptions::visual().with_quality(85.0),
-    ] {
+    for opts in [Quality::Lossless, Quality::Lossy(85.0)] {
         let bytes_rgba = encode_rgba8(&rgba, w, h, opts).unwrap();
         let (_, _, planes_rgba) = decode_metadata_and_u8_planes(&bytes_rgba);
         for i in 0..n {
@@ -651,16 +635,16 @@ fn constant_nonzero_planes_and_4sym_prefix_tree_efficiency() {
             Planes::U8(&[&zeros]),
             w,
             h,
-            BitDepth::Uint8,
-            EncodeOptions::lossless(),
+            AlphaMode::None,
+            Quality::Lossless,
         )
         .unwrap();
         let b42 = encode_planes(
             Planes::U8(&[&forties]),
             w,
             h,
-            BitDepth::Uint8,
-            EncodeOptions::lossless(),
+            AlphaMode::None,
+            Quality::Lossless,
         )
         .unwrap();
         assert!(
@@ -819,5 +803,69 @@ fn group_storage_survives_encoding_and_edge_refill() {
             .map(|row| i32::from(row[1024]))
             .collect();
         assert_eq!(group[0], edge);
+    }
+}
+
+#[test]
+fn quality_validation_precedes_transparent_fast_path() {
+    let image = Image::rgba8(&[0; 4], 1, 1);
+    for q in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.1, 100.1] {
+        assert!(matches!(
+            image.quality(q).encode(),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    let rgb = Image::rgb8(&[1, 2, 3], 1, 1);
+    assert_eq!(
+        rgb.encode(),
+        encode_rgb8(&[1, 2, 3], 1, 1, Quality::Lossless)
+    );
+    for q in [0.0, 100.0] {
+        rgb.quality(q).encode().unwrap();
+    }
+}
+
+#[test]
+fn scientific_planes_require_lossless_quality() {
+    for planes in [
+        Planes::U12(&[&[0]]),
+        Planes::U16(&[&[0]]),
+        Planes::F16(&[&[0]]),
+        Planes::F32(&[&[0.0]]),
+    ] {
+        assert!(matches!(
+            Image::planes(planes, 1, 1, AlphaMode::None)
+                .quality(100.0)
+                .encode(),
+            Err(Error::Unsupported(_))
+        ));
+    }
+    assert!(matches!(
+        Image::planes(Planes::U12(&[&[4096]]), 1, 1, AlphaMode::None).encode(),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn buffers_must_match_dimensions_exactly() {
+    for delta in [-1, 1] {
+        let buf = [0; 5];
+        for expected in 1usize..=4 {
+            let got = expected.checked_add_signed(delta).unwrap();
+            let input = &buf[..got];
+            let result = match expected {
+                1 => encode_planes(
+                    Planes::U8(&[&[0], input]),
+                    1,
+                    1,
+                    AlphaMode::None,
+                    Quality::Lossless,
+                ),
+                2 => Image::gray_alpha8(input, 1, 1).encode(),
+                3 => Image::rgb8(input, 1, 1).encode(),
+                _ => Image::rgba8(input, 1, 1).encode(),
+            };
+            assert_eq!(result, Err(Error::SizeMismatch { expected, got }));
+        }
     }
 }

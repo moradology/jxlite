@@ -1,6 +1,6 @@
 //! Ignored regression oracles tracking open `jxlite` issues #13 and #19.
 
-use jxlite::{BitDepth, EncodeOptions, Planes, encode_planes};
+use jxlite::{AlphaMode, Planes, Quality, encode_planes};
 
 fn decode_planes(codestream: &[u8]) -> (u32, u32, usize, Vec<Vec<f32>>) {
     let img = jxl_oxide::JxlImage::builder()
@@ -35,20 +35,14 @@ fn planar_transparent_pixel_color_consistent_across_quality_13() {
     let a = [0u8; 16];
     let bands: [&[u8]; 4] = [&r, &g, &b, &a];
 
-    let lossless = encode_planes(
-        Planes::U8(&bands),
-        4,
-        4,
-        BitDepth::Uint8,
-        EncodeOptions::visual(),
-    )
-    .unwrap();
+    let lossless =
+        encode_planes(Planes::U8(&bands), 4, 4, AlphaMode::Auto, Quality::Lossless).unwrap();
     let q85 = encode_planes(
         Planes::U8(&bands),
         4,
         4,
-        BitDepth::Uint8,
-        EncodeOptions::visual().with_quality(85.0),
+        AlphaMode::Auto,
+        Quality::Lossy(85.0),
     )
     .unwrap();
 
@@ -80,16 +74,16 @@ fn constant_nonzero_plane_not_bloated_by_lz77_19() {
         Planes::U8(&[&zeros]),
         32,
         1,
-        BitDepth::Uint8,
-        EncodeOptions::lossless(),
+        AlphaMode::None,
+        Quality::Lossless,
     )
     .unwrap();
     let b42 = encode_planes(
         Planes::U8(&[&forties]),
         32,
         1,
-        BitDepth::Uint8,
-        EncodeOptions::lossless(),
+        AlphaMode::None,
+        Quality::Lossless,
     )
     .unwrap();
     assert!(

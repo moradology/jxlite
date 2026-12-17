@@ -15,12 +15,12 @@ Extracted from [cogzilla](https://github.com/moradology/cogzilla).
 ## Example
 
 ```rust
-use jxlite::{encode_planes, encode_rgb8, BitDepth, EncodeOptions, Planes};
+use jxlite::{encode_planes, AlphaMode, Image, Planes, Quality};
 
 fn main() -> Result<(), jxlite::Error> {
-    // An RGB tile: two interleaved pixels, encoded losslessly.
+    // An RGB tile: two interleaved pixels, encoded near-losslessly.
     let rgb = [255, 0, 0, 0, 255, 0];
-    let tile = encode_rgb8(&rgb, 2, 1, EncodeOptions::visual())?;
+    let tile = Image::rgb8(&rgb, 2, 1).quality(85.0).encode()?;
     assert_eq!(&tile[..2], &[0xff, 0x0a]); // bare codestream (`ff 0a`)
 
     // A single-band f32 elevation raster with NaN nodata, encoded bit-exact.
@@ -29,8 +29,8 @@ fn main() -> Result<(), jxlite::Error> {
         Planes::F32(&[&elevation]),
         2,
         2,
-        BitDepth::Float32,
-        EncodeOptions::lossless(),
+        AlphaMode::None,
+        Quality::Lossless,
     )?;
     // 32-bit samples need Level 10, so the output is an ISOBMFF container.
     assert_eq!(&jxl[..4], &[0x00, 0x00, 0x00, 0x0c]);
@@ -39,11 +39,21 @@ fn main() -> Result<(), jxlite::Error> {
 }
 ```
 
-Outputs for `Uint8` are bare codestreams starting with `ff 0a`. Other bit
-depths (and very large images) are wrapped in a Level 10 ISOBMFF container
-starting with `00 00 00 0c`.
+Typical 8-bit images use a bare codestream starting with `ff 0a`. All other
+sample types, very large images and images with more than four extra channels
+use a Level 10 ISOBMFF container starting with `00 00 00 0c`.
 
 ## API
+
+`Image` borrows the input and defaults to `Quality::Lossless`. The free
+functions take the quality directly. For 8-bit inputs, `Quality::Lossy(q)`
+accepts finite values from 0 through 100. Invalid values return
+`Error::InvalidInput`. Other sample types reject lossy encoding with
+`Error::Unsupported`.
+
+Supply exactly `width * height` samples per plane or that many tightly packed
+pixels for interleaved input. Short buffers and trailing padding both return
+`Error::SizeMismatch`.
 
 | Function | Input | Modes |
 | --- | --- | --- |
@@ -51,17 +61,17 @@ starting with `00 00 00 0c`.
 | `encode_rgba8` | interleaved RGBA `u8`, straight alpha | lossless, near-lossless |
 | `encode_gray_alpha8` | interleaved gray + alpha `u8` | lossless, near-lossless |
 | `encode_empty_rgba8` | width and height only | fully transparent tile |
-| `encode_planes` | planar bands (`Planes`) | lossless; near-lossless for `Uint8` only |
+| `encode_planes` | planar bands (`Planes`) | lossless; near-lossless for `uint8` only |
 
 `encode_planes` sample types:
 
-| `Planes` | `BitDepth` | Value range |
+| `Planes` | Sample type | Value range |
 | --- | --- | --- |
-| `U8` | `Uint8` | `0..=255` |
-| `U16` | `Uint12` | `0..=4095` (larger values are rejected) |
-| `U16` | `Uint16` | `0..=65535` |
-| `U16` | `Float16` | raw IEEE 754 binary16 bits |
-| `F32` | `Float32` | any `f32`, including NaN and ±Inf, bit-exact |
+| `U8` | `uint8` | `0..=255` |
+| `U12` | `uint12` | `0..=4095` (larger values are rejected) |
+| `U16` | `uint16` | `0..=65535` |
+| `F16` | `float16` | raw IEEE 754 binary16 bits |
+| `F32` | `float32` | any `f32`, including NaN and ±Inf, bit-exact |
 
 Signed integer samples are not supported. Use `AlphaMode` to control how
 channels map to gray, RGB, alpha and extra channels. With three or more bands
@@ -102,8 +112,8 @@ empty RGBA images. The oracle requires [`uv`](https://docs.astral.sh/uv/):
 uv run --no-project --python 3.12 oracle/check.py
 ```
 
-Scientific samples and alpha must be bit-exact. Fully transparent pixels must
-have zero color. Maximum per-channel errors for lossless and qualities 1, 75,
+Scientific samples and alpha must be bit-exact. Interleaved inputs must
+decode with zero color at fully transparent pixels. Maximum per-channel errors for lossless and qualities 1, 75,
 85 and 100 are 0, 16, 3, 2 and 0.
 
 ## Verification

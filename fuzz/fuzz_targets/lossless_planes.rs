@@ -3,8 +3,17 @@
 mod common;
 use arbitrary::Arbitrary;
 use half::f16;
-use jxlite::{AlphaMode, BitDepth, EncodeOptions, Planes, encode_planes};
+use jxlite::{AlphaMode, Planes, Quality, encode_planes};
 use libfuzzer_sys::fuzz_target;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Depth {
+    Uint8,
+    Uint12,
+    Uint16,
+    Float16,
+    Float32,
+}
 
 #[derive(Debug, Arbitrary)]
 struct Input<'a> {
@@ -25,18 +34,18 @@ fuzz_target!(|input: Input<'_>| {
         2 if bands > 1 => (AlphaMode::Trailing, true),
         _ => (AlphaMode::None, false),
     };
-    let options = EncodeOptions::lossless().with_alpha(mode);
+
     let depth = [
-        BitDepth::Uint8,
-        BitDepth::Uint12,
-        BitDepth::Uint16,
-        BitDepth::Float16,
-        BitDepth::Float32,
+        Depth::Uint8,
+        Depth::Uint12,
+        Depth::Uint16,
+        Depth::Float16,
+        Depth::Float32,
     ][usize::from(input.depth % 5)];
     let count = n * bands;
-    let encode = |planes| encode_planes(planes, w, h, depth, options).unwrap();
+    let encode = |planes| encode_planes(planes, w, h, mode, Quality::Lossless).unwrap();
     match depth {
-        BitDepth::Uint8 => {
+        Depth::Uint8 => {
             let src: Vec<_> = common::samples(input.data, count).collect();
             let refs: Vec<_> = src.chunks_exact(n).collect();
             let bytes = encode(Planes::U8(&refs));
@@ -44,7 +53,7 @@ fuzz_target!(|input: Input<'_>| {
                 assert_eq!((got * 255.0).round(), f32::from(refs[c][i]));
             });
         }
-        BitDepth::Float32 => {
+        Depth::Float32 => {
             let mut data = common::samples(input.data, count * 4);
             let src: Vec<_> = (0..count)
                 .map(|_| f32::from_le_bytes(std::array::from_fn(|_| data.next().unwrap())))
@@ -66,10 +75,10 @@ fuzz_target!(|input: Input<'_>| {
                 .map(|_| {
                     let bits = u16::from_le_bytes([data.next().unwrap(), data.next().unwrap()]);
                     match depth {
-                        BitDepth::Uint12 => bits & 0xfff,
+                        Depth::Uint12 => bits & 0xfff,
                         // jxl-oxide 0.12 rebiases half exponents even for zero,
                         // subnormals and specials. Only compare normal binary16.
-                        BitDepth::Float16 if !f16::from_bits(bits).is_normal() => {
+                        Depth::Float16 if !f16::from_bits(bits).is_normal() => {
                             (bits & 0x83ff) | 0x3c00
                         }
                         _ => bits,
@@ -77,13 +86,17 @@ fuzz_target!(|input: Input<'_>| {
                 })
                 .collect();
             let refs: Vec<_> = src.chunks_exact(n).collect();
-            let bytes = encode(Planes::U16(&refs));
+            let bytes = encode(match depth {
+                Depth::Uint12 => Planes::U12(&refs),
+                Depth::Float16 => Planes::F16(&refs),
+                _ => Planes::U16(&refs),
+            });
             common::verify(&bytes, w, h, bands, alpha, |i, c, got| {
                 let want = refs[c][i];
-                if depth == BitDepth::Float16 {
+                if depth == Depth::Float16 {
                     assert_eq!(got.to_bits(), f16::from_bits(want).to_f32().to_bits());
                 } else {
-                    let max = if depth == BitDepth::Uint12 {
+                    let max = if depth == Depth::Uint12 {
                         4095.0
                     } else {
                         65535.0

@@ -1,5 +1,5 @@
 //! Emit deterministic input samples and Modular streams for the libjxl oracle.
-use jxlite::{BitDepth as Depth, EncodeOptions as Options, *};
+use jxlite::*;
 use std::{fs, path::PathBuf};
 
 fn main() {
@@ -21,7 +21,14 @@ fn main() {
         write_pair(
             &format!("{w}-{h}-ramp-u8-1-0"),
             &src,
-            encode_planes(Planes::U8(&[&src]), w, h, Depth::Uint8, Options::lossless()).unwrap(),
+            encode_planes(
+                Planes::U8(&[&src]),
+                w,
+                h,
+                AlphaMode::None,
+                Quality::Lossless,
+            )
+            .unwrap(),
         );
     }
     write_pair(
@@ -55,11 +62,11 @@ fn main() {
                 }
                 for q in [None, Some(1), Some(75), Some(85), Some(100)] {
                     let opts = match q {
-                        Some(x) => Options::visual().with_quality(x as f32),
-                        None => Options::visual(),
+                        Some(x) => Quality::Lossy(x as f32),
+                        None => Quality::Lossless,
                     };
                     let stream = match c {
-                        1 => encode_planes(Planes::U8(&[&src]), w, h, Depth::Uint8, opts),
+                        1 => encode_planes(Planes::U8(&[&src]), w, h, AlphaMode::Auto, opts),
                         2 => encode_gray_alpha8(&src, w, h, opts),
                         3 => encode_rgb8(&src, w, h, opts),
                         _ => encode_rgba8(&src, w, h, opts),
@@ -68,11 +75,7 @@ fn main() {
                     emit(&format!("u8-{c}-{}", q.unwrap_or(0)), &src, stream);
                 }
             }
-            for (label, depth) in [
-                ("u12", Depth::Uint12),
-                ("u16", Depth::Uint16),
-                ("f16", Depth::Float16),
-            ] {
+            for label in ["u12", "u16", "f16"] {
                 let src: Vec<u16> = values[..n]
                     .iter()
                     .map(|v| match label {
@@ -82,10 +85,22 @@ fn main() {
                     })
                     .collect();
                 let raw: Vec<_> = src.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let bands = [src.as_slice()];
                 emit(
                     label,
                     &raw,
-                    encode_planes(Planes::U16(&[&src]), w, h, depth, Options::lossless()).unwrap(),
+                    encode_planes(
+                        match label {
+                            "u12" => Planes::U12(&bands),
+                            "f16" => Planes::F16(&bands),
+                            _ => Planes::U16(&bands),
+                        },
+                        w,
+                        h,
+                        AlphaMode::None,
+                        Quality::Lossless,
+                    )
+                    .unwrap(),
                 );
             }
             let src: Vec<_> = values[..n]
@@ -100,8 +115,8 @@ fn main() {
                     Planes::F32(&[&src]),
                     w,
                     h,
-                    Depth::Float32,
-                    Options::lossless(),
+                    AlphaMode::None,
+                    Quality::Lossless,
                 )
                 .unwrap(),
             );
