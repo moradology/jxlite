@@ -439,23 +439,19 @@ pub(super) fn quant_deadzone_snap(val: i32, pred: i32, step: i32, dead: i32) -> 
 ///   lossless alpha and full downstream `Palette` / `YCoCg-R` / `SelfCorrecting` / `LZ77` /
 ///   `rANS` compression.
 pub(super) fn prequantize_visual_u8_channels(
-    raw_channels: &[Vec<i32>],
+    raw_channels: &mut [Vec<i32>],
     width: u32,
     height: u32,
     color_channels: usize,
     has_alpha: bool,
     q_step: u32,
-) -> Vec<Vec<i32>> {
+) {
     let npix = (width as usize) * (height as usize);
     let step = (q_step as i32).max(2);
     let max_err = (step / 2).max(1);
-    let alpha = has_alpha.then(|| raw_channels[raw_channels.len() - 1].as_slice());
-
-    let mut out = raw_channels.to_vec();
-    if color_channels >= 3
-        && raw_channels.len() >= 3
-        && should_use_ycocgr(raw_channels, width, height)
-    {
+    let (out, extras) = raw_channels.split_at_mut(color_channels);
+    let alpha = has_alpha.then(|| extras.last().unwrap().as_slice());
+    if color_channels >= 3 && should_use_ycocgr(out, width, height) {
         let step_c = (step * 3) / 2;
         let dead_c = (step_c / 2).max(max_err);
         let mut st_y = ChannelPredictorState::new(width, false);
@@ -471,15 +467,11 @@ pub(super) fn prequantize_visual_u8_channels(
             let pred_cg = st_cg.predict(PredictorId::Gradient, None);
 
             let (rq, gq, bq) = if alpha.is_some_and(|a| a[idx] == 0) {
-                (
-                    raw_channels[0][idx],
-                    raw_channels[1][idx],
-                    raw_channels[2][idx],
-                )
+                (out[0][idx], out[1][idx], out[2][idx])
             } else {
-                let r = raw_channels[0][idx];
-                let g = raw_channels[1][idx];
-                let b = raw_channels[2][idx];
+                let r = out[0][idx];
+                let g = out[1][idx];
+                let b = out[2][idx];
                 let (yt, cot, cgt) = forward_ycocgr_pixel(r, g, b);
                 let yq = quant_deadzone_snap(yt, pred_y, step, max_err);
                 let coq = quant_deadzone_snap(cot, pred_co, step_c, dead_c);
@@ -503,7 +495,7 @@ pub(super) fn prequantize_visual_u8_channels(
             st_cg.record(pcg[9], None, cgr);
         }
     } else {
-        for (ch_idx, ch_out) in out.iter_mut().enumerate().take(color_channels) {
+        for (ch_idx, ch_out) in out.iter_mut().enumerate() {
             let mut st = ChannelPredictorState::new(width, false);
             for (idx, slot) in ch_out.iter_mut().enumerate() {
                 let (p, _) = st.step_properties(ch_idx as u32);
@@ -520,7 +512,6 @@ pub(super) fn prequantize_visual_u8_channels(
             }
         }
     }
-    out
 }
 
 #[cfg(test)]

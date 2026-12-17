@@ -5,115 +5,86 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn encode_subimage(
     bw: &mut LsbBitWriter,
-    raw_channels: &[Vec<i32>],
+    mut work: Vec<Vec<i32>>,
     width: u32,
     height: u32,
     bit_depth: BitDepth,
     color_channels: usize,
     has_alpha: bool,
     q_step: u32,
-) {
-    let prequant_storage = (q_step > 1 && bit_depth == BitDepth::Uint8).then(|| {
-        prequantize_visual_u8_channels(
-            raw_channels,
-            width,
-            height,
-            color_channels,
-            has_alpha,
-            q_step,
-        )
-    });
-    let eff_channels: &[Vec<i32>] = prequant_storage.as_deref().unwrap_or(raw_channels);
+) -> Vec<Vec<i32>> {
+    if q_step > 1 && bit_depth == BitDepth::Uint8 {
+        prequantize_visual_u8_channels(&mut work, width, height, color_channels, has_alpha, q_step);
+    }
 
     // Fast path 0: all channels are constant 0 (e.g. empty transparent tile) -> 1-leaf Zero tree
     // with single-symbol Prefix alphabet_size=1 (0 payload bits, 0 allocations)!
-    if eff_channels.iter().all(|ch| ch.iter().all(|&v| v == 0)) {
+    if work.iter().all(|ch| ch.iter().all(|&v| v == 0)) {
         write_modular_header(bw, &[]);
         write_trivial_zero_ma_config(bw);
-        return;
+        return work;
     }
 
     // Stage 1 & 2: Choose lossless Palette or Reversible Color / Inter-Band Transform.
     let mut transforms: Vec<SubimageTransform> = Vec::new();
-    let planes: Vec<ChannelPlane> = if eff_channels.len() == 1 {
-        if let Some((tr, pal_planes)) =
-            try_single_channel_palette(&eff_channels[0], width, height, bit_depth)
-        {
-            transforms.push(tr);
-            pal_planes
-        } else {
-            vec![ChannelPlane {
-                width,
-                height,
-                samples: eff_channels[0].clone(),
-            }]
-        }
-    } else if bit_depth == BitDepth::Uint8
-        && matches!(eff_channels.len(), 3 | 4)
-        && let Some((tr, pal_planes)) = try_multichannel_u8_palette(eff_channels, width, height)
-    {
+    let raw_samples: u64 = work.iter().map(|c| c.len() as u64).sum();
+    let palette = match work.len() {
+        1 => try_single_channel_palette(&work[0], width, height, bit_depth),
+        3 | 4 if bit_depth == BitDepth::Uint8 => try_multichannel_u8_palette(&work, width, height),
+        _ => None,
+    };
+    let has_palette = palette.is_some();
+    let planes: Vec<ChannelPlane> = if let Some((tr, planes)) = palette {
         transforms.push(tr);
-        pal_planes
-    } else if !bit_depth.is_float() && eff_channels.len() >= 3 {
-        let mut work = eff_channels.to_vec();
-        // Decorrelate extra scientific bands `k >= 3` (excluding any trailing alpha mask) via
-        // `Rct { begin_c: k - 2, rct_type: 1 }` (`band[k]' = band[k] - band[k - 2]`) in descending
-        // order so reverse-order decoder inversion restores each band against its untouched reference.
-        let spectral_end = if has_alpha {
-            work.len() - 1
-        } else {
-            work.len()
-        };
-        for k in (3..spectral_end).rev() {
-            if should_subtract_ref_band(&work[k], &work[k - 2], width, height) {
+        planes
+    } else {
+        if !bit_depth.is_float() && work.len() >= 3 {
+            // Decorrelate extra scientific bands `k >= 3` (excluding any trailing alpha mask) via
+            // `Rct { begin_c: k - 2, rct_type: 1 }` (`band[k]' = band[k] - band[k - 2]`) in descending
+            // order so reverse-order decoder inversion restores each band against its untouched reference.
+            let spectral_end = if has_alpha {
+                work.len() - 1
+            } else {
+                work.len()
+            };
+            for k in (3..spectral_end).rev() {
+                if should_subtract_ref_band(&work[k], &work[k - 2], width, height) {
+                    transforms.push(SubimageTransform::Rct {
+                        begin_c: (k - 2) as u32,
+                        rct_type: 1,
+                    });
+                    let (head, tail) = work.split_at_mut(k);
+                    let ref_band = &head[k - 2];
+                    for (dst, &r) in tail[0].iter_mut().zip(ref_band.iter()) {
+                        *dst = dst.wrapping_sub(r);
+                    }
+                }
+            }
+            if should_use_ycocgr(&work, width, height) {
                 transforms.push(SubimageTransform::Rct {
-                    begin_c: (k - 2) as u32,
-                    rct_type: 1,
+                    begin_c: 0,
+                    rct_type: 6,
                 });
-                let (head, tail) = work.split_at_mut(k);
-                let ref_band = &head[k - 2];
-                for (dst, &r) in tail[0].iter_mut().zip(ref_band.iter()) {
-                    *dst = dst.wrapping_sub(r);
+                let npix = work[0].len();
+                let (first3, _) = work.split_at_mut(3);
+                let (c0, rest) = first3.split_at_mut(1);
+                let (c1, c2) = rest.split_at_mut(1);
+                for i in 0..npix {
+                    let (y, co, cg) = forward_ycocgr_pixel(c0[0][i], c1[0][i], c2[0][i]);
+                    c0[0][i] = y;
+                    c1[0][i] = co;
+                    c2[0][i] = cg;
                 }
             }
         }
-        if should_use_ycocgr(&work, width, height) {
-            transforms.push(SubimageTransform::Rct {
-                begin_c: 0,
-                rct_type: 6,
-            });
-            let npix = work[0].len();
-            let (first3, _) = work.split_at_mut(3);
-            let (c0, rest) = first3.split_at_mut(1);
-            let (c1, c2) = rest.split_at_mut(1);
-            for i in 0..npix {
-                let (y, co, cg) = forward_ycocgr_pixel(c0[0][i], c1[0][i], c2[0][i]);
-                c0[0][i] = y;
-                c1[0][i] = co;
-                c2[0][i] = cg;
-            }
-        }
-        work.into_iter()
+        work.drain(..)
             .map(|samples| ChannelPlane {
                 width,
                 height,
                 samples,
             })
             .collect()
-    } else {
-        eff_channels
-            .iter()
-            .map(|ch| ChannelPlane {
-                width,
-                height,
-                samples: ch.clone(),
-            })
-            .collect()
     };
-
-    let has_palette = transforms
-        .iter()
-        .any(|t| matches!(t, SubimageTransform::Palette { .. }));
 
     // Stage 3 & 4: Build MA tree tailored to the transformed planes.
     let (t_flat, t_edge) = match bit_depth {
@@ -228,7 +199,6 @@ pub(super) fn encode_subimage(
     // Enforce ISO/IEC 18181-1 / `jxl-modular` local MA-tree node budget `(1024 + local_samples)`
     // and depth limit `2048`. For tiny multi-band tiles (e.g. `2x1 x 64-band Float32`), per-channel
     // trees can exceed `1024 + local_samples`; fall back to a channel-agnostic shared subtree.
-    let raw_samples: u64 = eff_channels.iter().map(|c| c.len() as u64).sum();
     let plane_samples: u64 = planes
         .iter()
         .map(|p| u64::from(p.width) * u64::from(p.height))
@@ -306,4 +276,11 @@ pub(super) fn encode_subimage(
     }
 
     encode_data_entropy_stream(bw, &leaf_cluster_map, &seq, dist_multiplier);
+
+    // Palette planes own separate storage. Direct and RCT planes borrowed their
+    // allocations from the group, so return them for the next fill.
+    if !has_palette {
+        work.extend(planes.into_iter().map(|p| p.samples));
+    }
+    work
 }

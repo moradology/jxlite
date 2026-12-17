@@ -314,45 +314,16 @@ pub fn encode_rgba8(
     }
     let all_opaque = src.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
 
-    let mut r = Vec::with_capacity(npix);
-    let mut g = Vec::with_capacity(npix);
-    let mut b = Vec::with_capacity(npix);
-    if all_opaque {
-        for px in src.as_chunks::<4>().0 {
-            r.push(i32::from(px[0]));
-            g.push(i32::from(px[1]));
-            b.push(i32::from(px[2]));
-        }
-        encode_planar_i32(
-            &[r, g, b],
-            width,
-            height,
-            BitDepth::Uint8,
-            options.with_alpha(AlphaMode::Auto),
-        )
-    } else {
-        let mut a = Vec::with_capacity(npix);
-        for px in src.as_chunks::<4>().0 {
-            if px[3] == 0 {
-                r.push(0);
-                g.push(0);
-                b.push(0);
-                a.push(0);
-            } else {
-                r.push(i32::from(px[0]));
-                g.push(i32::from(px[1]));
-                b.push(i32::from(px[2]));
-                a.push(i32::from(px[3]));
-            }
-        }
-        encode_planar_i32(
-            &[r, g, b, a],
-            width,
-            height,
-            BitDepth::Uint8,
-            options.with_alpha(AlphaMode::Auto),
-        )
-    }
+    assemble_frame(
+        width,
+        height,
+        FrameSource::Pixels {
+            pixels: Pixels::Rgba(src.as_chunks().0),
+            num_channels: if all_opaque { 3 } else { 4 },
+            bit_depth: BitDepth::Uint8,
+            options: options.with_alpha(AlphaMode::Auto),
+        },
+    )
 }
 
 /// Encode a constant all-zero transparent `width x height` RGBA8 JPEG-XL image without allocating
@@ -382,20 +353,15 @@ pub fn encode_rgb8(
         });
     }
     let src = &rgb[..byte_len];
-    let mut r = Vec::with_capacity(npix);
-    let mut g = Vec::with_capacity(npix);
-    let mut b = Vec::with_capacity(npix);
-    for px in src.as_chunks::<3>().0 {
-        r.push(i32::from(px[0]));
-        g.push(i32::from(px[1]));
-        b.push(i32::from(px[2]));
-    }
-    encode_planar_i32(
-        &[r, g, b],
+    assemble_frame(
         width,
         height,
-        BitDepth::Uint8,
-        options.with_alpha(AlphaMode::Auto),
+        FrameSource::Pixels {
+            pixels: Pixels::Rgb(src.as_chunks().0),
+            num_channels: 3,
+            bit_depth: BitDepth::Uint8,
+            options: options.with_alpha(AlphaMode::Auto),
+        },
     )
 }
 
@@ -419,37 +385,16 @@ pub fn encode_gray_alpha8(
     }
     let src = &ga[..byte_len];
     let all_opaque = src.as_chunks::<2>().0.iter().all(|p| p[1] == 255);
-    let mut y_plane = Vec::with_capacity(npix);
-    if all_opaque {
-        for px in src.as_chunks::<2>().0 {
-            y_plane.push(i32::from(px[0]));
-        }
-        encode_planar_i32(
-            &[y_plane],
-            width,
-            height,
-            BitDepth::Uint8,
-            options.with_alpha(AlphaMode::Auto),
-        )
-    } else {
-        let mut a_plane = Vec::with_capacity(npix);
-        for px in src.as_chunks::<2>().0 {
-            if px[1] == 0 {
-                y_plane.push(0);
-                a_plane.push(0);
-            } else {
-                y_plane.push(i32::from(px[0]));
-                a_plane.push(i32::from(px[1]));
-            }
-        }
-        encode_planar_i32(
-            &[y_plane, a_plane],
-            width,
-            height,
-            BitDepth::Uint8,
-            options.with_alpha(AlphaMode::Auto),
-        )
-    }
+    assemble_frame(
+        width,
+        height,
+        FrameSource::Pixels {
+            pixels: Pixels::GrayAlpha(src.as_chunks().0),
+            num_channels: if all_opaque { 1 } else { 2 },
+            bit_depth: BitDepth::Uint8,
+            options: options.with_alpha(AlphaMode::Auto),
+        },
+    )
 }
 
 /// Borrowed planar sample bands (`bands[i]` holds at least `width * height` samples; extra
@@ -494,25 +439,6 @@ pub fn encode_planes(
     bit_depth: BitDepth,
     options: EncodeOptions,
 ) -> Result<Vec<u8>, Error> {
-    fn widen<T: Copy>(
-        bands: &[&[T]],
-        npix: usize,
-        mut conv: impl FnMut(T) -> Result<i32, Error>,
-    ) -> Result<Vec<Vec<i32>>, Error> {
-        bands
-            .iter()
-            .map(|b| {
-                if b.len() < npix {
-                    return Err(Error::SizeMismatch {
-                        expected: npix,
-                        got: b.len(),
-                    });
-                }
-                b[..npix].iter().map(|&v| conv(v)).collect()
-            })
-            .collect()
-    }
-
     let depth_ok = match planes {
         Planes::U8(_) => bit_depth == BitDepth::Uint8,
         Planes::U16(_) => matches!(
@@ -527,89 +453,114 @@ pub fn encode_planes(
         )));
     }
     let npix = validate_dims(width, height, planes.len())?;
-    let channels = match planes {
-        Planes::U8(bands) => widen(bands, npix, |v| Ok(i32::from(v)))?,
-        Planes::U16(bands) => {
-            let max_val: u16 = if bit_depth == BitDepth::Uint12 {
-                0x0FFF
-            } else {
-                0xFFFF
-            };
-            widen(bands, npix, |v| {
-                if v > max_val {
-                    return Err(Error::InvalidInput(format!(
-                        "sample {v} exceeds {bit_depth:?} maximum {max_val}"
-                    )));
-                }
-                Ok(i32::from(v))
-            })?
-        }
-        Planes::F32(bands) => widen(bands, npix, |v| Ok(v.to_bits() as i32))?,
-    };
-    encode_planar_i32(&channels, width, height, bit_depth, options)
-}
-
-/// Encode planar raw Modular `i32` channel grids (`channels.len()` in `1..=259`).
-fn encode_planar_i32(
-    channels: &[Vec<i32>],
-    width: u32,
-    height: u32,
-    bit_depth: BitDepth,
-    options: EncodeOptions,
-) -> Result<Vec<u8>, Error> {
-    let npix = validate_dims(width, height, channels.len())?;
-    let sample_range: Option<(i32, i32)> = match bit_depth {
-        BitDepth::Uint8 => Some((0, 255)),
-        BitDepth::Uint12 => Some((0, 4095)),
-        BitDepth::Uint16 | BitDepth::Float16 => Some((0, 65_535)),
-        BitDepth::Float32 => None,
-    };
-    for ch in channels {
-        if ch.len() != npix {
+    for i in 0..planes.len() {
+        let len = match planes {
+            Planes::U8(b) => b[i].len(),
+            Planes::U16(b) => b[i].len(),
+            Planes::F32(b) => b[i].len(),
+        };
+        if len < npix {
             return Err(Error::SizeMismatch {
                 expected: npix,
-                got: ch.len(),
+                got: len,
             });
         }
-        if let Some((lo, hi)) = sample_range
-            && let Some(&bad) = ch.iter().find(|&&v| v < lo || v > hi)
+        if bit_depth == BitDepth::Uint12
+            && let Planes::U16(bands) = planes
+            && let Some(&v) = bands[i][..npix].iter().find(|&&v| v > 4095)
         {
             return Err(Error::InvalidInput(format!(
-                "sample {bad} outside valid range {lo}..={hi} for {bit_depth:?}"
+                "sample {v} exceeds {bit_depth:?} maximum 4095"
             )));
         }
     }
-
     assemble_frame(
         width,
         height,
-        FrameSource::Planar {
-            channels,
+        FrameSource::Pixels {
+            pixels: Pixels::Planar(planes),
+            num_channels: planes.len(),
             bit_depth,
             options,
         },
     )
 }
 
+enum Pixels<'a> {
+    Planar(Planes<'a>),
+    Rgba(&'a [[u8; 4]]),
+    Rgb(&'a [[u8; 3]]),
+    GrayAlpha(&'a [[u8; 2]]),
+}
+
+impl Pixels<'_> {
+    fn fill_group(
+        &self,
+        channels: &mut [Vec<i32>],
+        stride: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) {
+        let rows = (y..y + height).map(|row| {
+            let start = row as usize * stride as usize + x as usize;
+            start..start + width as usize
+        });
+        for (i, dst) in channels.iter_mut().enumerate() {
+            dst.clear();
+            dst.reserve(width as usize * height as usize);
+            for row in rows.clone() {
+                match self {
+                    Self::Planar(Planes::U8(b)) => {
+                        dst.extend(b[i][row].iter().copied().map(i32::from))
+                    }
+                    Self::Planar(Planes::U16(b)) => {
+                        dst.extend(b[i][row].iter().copied().map(i32::from))
+                    }
+                    Self::Planar(Planes::F32(b)) => {
+                        dst.extend(b[i][row].iter().map(|v| v.to_bits() as i32))
+                    }
+                    Self::Rgb(src) => dst.extend(src[row].iter().map(|p| i32::from(p[i]))),
+                    Self::Rgba(src) => dst.extend(
+                        src[row]
+                            .iter()
+                            .map(|p| if p[3] == 0 { 0 } else { i32::from(p[i]) }),
+                    ),
+                    Self::GrayAlpha(src) => dst.extend(
+                        src[row]
+                            .iter()
+                            .map(|p| if p[1] == 0 { 0 } else { i32::from(p[i]) }),
+                    ),
+                }
+            }
+        }
+    }
+}
+
 enum FrameSource<'a> {
     EmptyRgba8,
-    Planar {
-        channels: &'a [Vec<i32>],
+    Pixels {
+        pixels: Pixels<'a>,
+        num_channels: usize,
         bit_depth: BitDepth,
         options: EncodeOptions,
     },
 }
 
 fn assemble_frame(width: u32, height: u32, source: FrameSource<'_>) -> Result<Vec<u8>, Error> {
-    let (channels, num_channels, bit_depth, options) = match source {
+    let (pixels, num_channels, bit_depth, options) = match source {
         FrameSource::EmptyRgba8 => (None, 4, BitDepth::Uint8, EncodeOptions::visual()),
-        FrameSource::Planar {
-            channels,
+        FrameSource::Pixels {
+            pixels,
+            num_channels,
             bit_depth,
             options,
-        } => (Some(channels), channels.len(), bit_depth, options),
+        } => (Some(pixels), num_channels, bit_depth, options),
     };
-    let reserve = channels.map_or(0, |planes| planes[0].len().min(65_536));
+    let reserve = pixels
+        .as_ref()
+        .map_or(0, |_| (width as usize * height as usize).min(65_536));
     let (is_gray, has_alpha) = options.alpha.resolve(num_channels)?;
     let color_channels = if is_gray { 1usize } else { 3usize };
     let num_extra = num_channels - color_channels;
@@ -642,14 +593,16 @@ fn assemble_frame(width: u32, height: u32, source: FrameSource<'_>) -> Result<Ve
 
     // Single-group frames carry the subimage inside LfGlobal. Otherwise
     // the global Modular stream is empty and pass groups carry the pixels.
-    let mut lf_bw = LsbBitWriter::with_capacity(if single_group && channels.is_some() {
+    let mut lf_bw = LsbBitWriter::with_capacity(if single_group && pixels.is_some() {
         reserve + 128
     } else {
         32
     });
     lf_bw.write_bool(true); // LfChannelDequantization all_default
     lf_bw.write_bool(false); // GlobalModular has_global_tree
-    if let Some(channels) = channels.filter(|_| single_group) {
+    if let Some(src) = pixels.as_ref().filter(|_| single_group) {
+        let mut channels = vec![Vec::new(); num_channels];
+        src.fill_group(&mut channels, width, 0, 0, width, height);
         encode_subimage(
             &mut lf_bw,
             channels,
@@ -672,7 +625,8 @@ fn assemble_frame(width: u32, height: u32, source: FrameSource<'_>) -> Result<Ve
     }
     let sections = if single_group {
         PassSections::Individual(Vec::new())
-    } else if let Some(channels) = channels {
+    } else if let Some(src) = pixels {
+        let mut channels = vec![Vec::new(); num_channels];
         let mut pass_sections = Vec::with_capacity(num_groups);
         for gy in 0..groups_y {
             let y0 = gy * GROUP_DIM;
@@ -681,19 +635,11 @@ fn assemble_frame(width: u32, height: u32, source: FrameSource<'_>) -> Result<Ve
                 let x0 = gx * GROUP_DIM;
                 let gw = (width - x0).min(GROUP_DIM);
                 let sub_npix = (gw as usize) * (gh as usize);
-                let mut sub_channels = Vec::with_capacity(num_channels);
-                for ch in channels {
-                    let mut sub = Vec::with_capacity(sub_npix);
-                    for row in 0..(gh as usize) {
-                        let start = (y0 as usize + row) * (width as usize) + (x0 as usize);
-                        sub.extend_from_slice(&ch[start..start + (gw as usize)]);
-                    }
-                    sub_channels.push(sub);
-                }
+                src.fill_group(&mut channels, width, x0, y0, gw, gh);
                 let mut grp_bw = LsbBitWriter::with_capacity(sub_npix + 128);
-                encode_subimage(
+                channels = encode_subimage(
                     &mut grp_bw,
-                    &sub_channels,
+                    channels,
                     gw,
                     gh,
                     bit_depth,
@@ -796,7 +742,7 @@ fn validate_structural_dims(width: u32, height: u32, num_channels: usize) -> Res
 /// Rejects images whose working buffers could not be allocated under `max_alloc_bytes`, so that
 /// encoding returns `Err` rather than panicking with "capacity overflow":
 ///
-/// - the widened planar `i32` channels (`npix * num_channels * size_of::<i32>()`; this also
+/// - the legacy full-image bound for widened `i32` channels (`npix * num_channels * size_of::<i32>()`; this also
 ///   bounds every individual per-channel `Vec<i32>` since `num_channels >= 1`), and
 /// - the per-group, per-sample buffers (`Vec<(u8, u32)>` residual sequence in `encode_subimage`,
 ///   `Vec<LzOp>` and `Vec<EncodedToken>` in the entropy coder), sized for the largest group

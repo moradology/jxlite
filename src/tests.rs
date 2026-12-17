@@ -85,9 +85,9 @@ fn empty_rgba8_matches_zero_planes_at_group_boundaries() {
         (3, 8193),
         (262_145, 1), // Level 10 container
     ] {
-        let channels = vec![vec![0; (width * height) as usize]; 4];
-        let planar = encode_planar_i32(
-            &channels,
+        let zero = vec![0; (width * height) as usize];
+        let planar = encode_planes(
+            Planes::U8(&[zero.as_slice(); 4]),
             width,
             height,
             BitDepth::Uint8,
@@ -796,4 +796,28 @@ fn alpha_mode_is_hash() {
     .into_iter()
     .collect();
     assert_eq!(set.len(), 3);
+}
+
+#[test]
+fn group_storage_survives_encoding_and_edge_refill() {
+    // Zero shortcut, low-cardinality palette, and direct samples.
+    for period in [1, 2, 251] {
+        let src: Vec<u8> = (0..1025 * 4).map(|i| (i % period) as u8).collect();
+        let bands = [src.as_slice()];
+        let pixels = Pixels::Planar(Planes::U8(&bands));
+        let mut group = vec![Vec::new()];
+        pixels.fill_group(&mut group, 1025, 0, 0, 1024, 4);
+        let storage = group[0].as_ptr();
+        let mut bw = LsbBitWriter::with_capacity(128);
+        group = encode_subimage(&mut bw, group, 1024, 4, BitDepth::Uint8, 1, false, 1);
+        pixels.fill_group(&mut group, 1025, 1024, 0, 1, 4);
+        assert_eq!(group[0].as_ptr(), storage);
+        let edge: Vec<_> = src
+            .as_chunks::<1025>()
+            .0
+            .iter()
+            .map(|row| i32::from(row[1024]))
+            .collect();
+        assert_eq!(group[0], edge);
+    }
 }
